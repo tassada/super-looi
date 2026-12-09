@@ -44,6 +44,8 @@ export interface LooiBleTransport {
     onValue: (event: LooiNotificationEvent) => void
   ): Promise<void>;
   onDisconnected?(callback: () => void): () => void;
+  /** Optional transport hint indicating base motor calibration is unnecessary (e.g., closed-loop VIO chassis). */
+  isCalibrated?(): boolean;
 }
 
 /**
