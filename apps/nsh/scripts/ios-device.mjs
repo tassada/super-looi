@@ -17,7 +17,18 @@ export async function runIosDevice({ binary, app, entry, device, env, config, pr
   invoke(binary, ["package", entry ?? app, "--target", "ios", "--out", out,
     "--sign", identity, "--profile", resolve(profile)]);
   invoke("xcrun", ["devicectl", "device", "install", "app", "--device", device, resolve(out, "Super LOOI.app")]);
-  const args = ["devicectl", "device", "process", "launch", "--device", device, "--terminate-existing", "--console", bundleId];
+  const attachConsole = Boolean(probe) || process.env.IOS_ATTACH_CONSOLE === "1";
+  const args = [
+    "devicectl",
+    "device",
+    "process",
+    "launch",
+    "--device",
+    device,
+    "--terminate-existing",
+    ...(attachConsole ? ["--console"] : []),
+    bundleId,
+  ];
   if (!probe) { invoke("xcrun", args); return; }
   await new Promise((resolve, reject) => {
     const child = spawn("xcrun", args, { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
