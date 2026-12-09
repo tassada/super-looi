@@ -241,11 +241,19 @@ export class PluginController {
   }
 
   async restorePackages() {
+    const bundledUpdates = this.watchesDevelopmentPackages
+      ? new Map(this.distribution.developmentUpdates().map((entry) => [entry.manifest.id, entry]))
+      : new Map();
     for (const { id, digest } of this.distribution.installed()) {
       try {
-        const prepared = await this.distribution.prepare(id, digest);
+        let activeDigest = digest;
+        if (bundledUpdates.has(id)) {
+          const downloaded = await this.distribution.download(id);
+          activeDigest = downloaded.digest;
+        }
+        const prepared = await this.distribution.prepare(id, activeDigest);
         await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {
-          this.distribution.save(prepared.definition.manifest, digest);
+          this.distribution.save(prepared.definition.manifest, activeDigest);
           prepared.applyUi?.();
         } });
       } catch (error) {
