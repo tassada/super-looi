@@ -444,8 +444,12 @@ test("VoiceRuntime wakeAutoTurnEnabled persists and onWakeDetected never blocks 
     },
   });
 
+  assert.equal(runtime.snapshot().wakeAutoTurnEnabled, false);
+  assert.equal(wakeDoaEnabledFlag, false);
+  runtime.setWakeAutoTurnEnabled(true);
   assert.equal(runtime.snapshot().wakeAutoTurnEnabled, true);
   assert.equal(wakeDoaEnabledFlag, true);
+  assert.equal(JSON.parse(vault.get("voice")).wakeAutoTurnEnabled, true);
   runtime.setWakeAutoTurnEnabled(false);
   assert.equal(runtime.snapshot().wakeAutoTurnEnabled, false);
   assert.equal(wakeDoaEnabledFlag, false);

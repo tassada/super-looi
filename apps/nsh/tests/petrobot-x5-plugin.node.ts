@@ -779,7 +779,7 @@ test("BodyRuntime x5_ws mode connects over X5WsTransport, reports calibrated, an
   assert.ok(
     sentFrames.some((raw) => {
       const parsed = JSON.parse(raw) as { type?: string; u_lin?: number; u_ang?: number };
-      return parsed.type === "drive" && (parsed.u_lin ?? 0) > 0 && (parsed.u_ang ?? 0) > 0;
+      return parsed.type === "drive" && (parsed.u_lin ?? 0) > 0 && (parsed.u_ang ?? 0) < 0;
     }),
     `Expected drive frame in sentFrames: ${JSON.stringify(sentFrames)}`,
   );

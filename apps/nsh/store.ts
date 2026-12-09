@@ -295,7 +295,7 @@ export function createAppStore() {
     phase: "idle",
     muted: false,
     wakeEnabled: true,
-    wakeAutoTurnEnabled: true,
+    wakeAutoTurnEnabled: false,
     wakeAckMode: "voice",
     transcript: "",
     error: "",

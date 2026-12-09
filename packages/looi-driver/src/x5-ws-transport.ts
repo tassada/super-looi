@@ -188,7 +188,8 @@ export function drivePayloadToX5Message(
   return {
     type: "drive",
     u_lin: speed === 0 ? 0 : speed / 127,
-    u_ang: turn === 0 ? 0 : -turn / 127,
+    // LOOI FED0 turn > 0 (007f) is left/CCW, matching ROS REP-103 positive angular.z.
+    u_ang: turn === 0 ? 0 : turn / 127,
     u_lat: 0,
     ttl_ms: Math.max(30, Math.min(150, Math.round(ttlMs))),
   };

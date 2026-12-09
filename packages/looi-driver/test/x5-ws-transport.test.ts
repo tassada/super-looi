@@ -112,14 +112,28 @@ describe("X5WsTransport (Phase 2 zero-BLE EBC-v1 WebSocket transport)", () => {
     assert.deepEqual(drivePayloadToX5Message(motionToPayload(127, -64)), {
       type: "drive",
       u_lin: 1,
-      u_ang: 64 / 127,
+      u_ang: -64 / 127,
       u_lat: 0,
       ttl_ms: 150,
     });
     assert.deepEqual(drivePayloadToX5Message(MOVE_PAYLOADS.left), {
       type: "drive",
       u_lin: 0,
+      u_ang: 1,
+      u_lat: 0,
+      ttl_ms: 150,
+    });
+    assert.deepEqual(drivePayloadToX5Message(MOVE_PAYLOADS.right), {
+      type: "drive",
+      u_lin: 0,
       u_ang: -1,
+      u_lat: 0,
+      ttl_ms: 150,
+    });
+    assert.deepEqual(drivePayloadToX5Message(MOVE_PAYLOADS.back), {
+      type: "drive",
+      u_lin: -1,
+      u_ang: 0,
       u_lat: 0,
       ttl_ms: 150,
     });
@@ -196,7 +210,7 @@ describe("X5WsTransport (Phase 2 zero-BLE EBC-v1 WebSocket transport)", () => {
     assert.deepEqual(sent[1], {
       type: "drive",
       u_lin: 64 / 127,
-      u_ang: -1,
+      u_ang: 1,
       u_lat: 0,
       ttl_ms: 150,
     });
