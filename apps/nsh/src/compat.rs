@@ -132,7 +132,7 @@ impl NodeCompat {
     pub fn close(&self) {
         self.bridge.close();
     }
-    /// Concurrently scan the active LAN `/24` subnet and X5 AP hotspot (`192.168.43.100`)
+    /// Concurrently scan active LAN `/24` subnets and X5 AP hotspots (`10.42.0.1`, `192.168.43.100`)
     /// for PetRobot X5 EBC-v1 endpoints without requiring Apple's restricted multicast entitlement.
     pub async fn discover_x5_robots(
         this: Instance<Self>,
@@ -146,11 +146,22 @@ impl NodeCompat {
         } else {
             port as u16
         };
-        let deadline_ms = (timeout_ms as u64).clamp(1200, 6000);
+        let deadline_ms = (timeout_ms as u64).clamp(2000, 7500);
         background(async move { discover_x5_lan(target_port, &hint_host, deadline_ms).await })
             .await
             .map_err(|e| format!("x5.discover: {e:?}"))?
     }
+}
+
+fn parse_content_length(head: &str) -> Option<usize> {
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            return v.trim().parse::<usize>().ok();
+        }
+    }
+    None
 }
 
 async fn probe_http_json(
@@ -170,11 +181,26 @@ async fn probe_http_json(
         .ok()?;
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
+    let mut expected_total: Option<usize> = None;
     let read_res = tokio::time::timeout(io_timeout, async {
         while buf.len() < 16384 {
             match stream.read(&mut chunk).await {
                 Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none()
+                        && let Some(sep) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        && let Ok(head) = std::str::from_utf8(&buf[..sep])
+                        && let Some(cl) = parse_content_length(head)
+                    {
+                        expected_total = Some(sep + 4 + cl);
+                    }
+                    if let Some(total) = expected_total
+                        && buf.len() >= total
+                    {
+                        break;
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -195,6 +221,85 @@ async fn probe_http_json(
     let body = &buf[sep + 4..];
     let json = serde_json::from_slice::<serde_json::Value>(body).ok()?;
     Some((status, json))
+}
+
+#[cfg(unix)]
+fn detect_x5_scan_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
+    use std::ffi::CStr;
+    use std::net::Ipv4Addr;
+
+    let mut scored: Vec<(u32, Ipv4Addr)> = Vec::new();
+    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut ifap) } == 0 && !ifap.is_null() {
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = unsafe { &*cur };
+            cur = ifa.ifa_next;
+            let flags = ifa.ifa_flags as u32;
+            if (flags & (libc::IFF_UP as u32)) == 0 || (flags & (libc::IFF_LOOPBACK as u32)) != 0 {
+                continue;
+            }
+            if ifa.ifa_addr.is_null() || ifa.ifa_name.is_null() {
+                continue;
+            }
+            let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+            if family != libc::AF_INET {
+                continue;
+            }
+            let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+            let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
+            if !ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+                continue;
+            }
+            let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let ignored = [
+                "lo", "utun", "ipsec", "ppp", "tun", "tap", "pdp_ip", "rmnet", "ccmni", "llw",
+                "awdl", "anpi", "clat", "dummy", "docker", "veth",
+            ];
+            if ignored.iter().any(|p| name.starts_with(p)) {
+                continue;
+            }
+            // Prioritize Wi-Fi (en0 / wlan0) ahead of Personal Hotspot (bridge100) so hotspot never shadows home LAN.
+            let score = if name == "en0" || name == "wlan0" {
+                100
+            } else if name.starts_with("en") || name.starts_with("wlan") || name.starts_with("eth")
+            {
+                85
+            } else if name == "bridge100" || name.starts_with("bridge") || name == "ap0" {
+                70
+            } else {
+                40
+            };
+            scored.push((score, ip));
+        }
+        unsafe {
+            libc::freeifaddrs(ifap);
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out = Vec::new();
+    for (_, ip) in scored {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.is_empty()
+        && let Ok(fallback) = crate::lan_room::detect_lan_ipv4().parse::<Ipv4Addr>()
+        && fallback.is_private()
+    {
+        out.push(fallback);
+    }
+    out
+}
+
+#[cfg(not(unix))]
+fn detect_x5_scan_local_ipv4s() -> Vec<std::net::Ipv4Addr> {
+    match crate::lan_room::detect_lan_ipv4().parse::<std::net::Ipv4Addr>() {
+        Ok(ip) if ip.is_private() => vec![ip],
+        _ => Vec::new(),
+    }
 }
 
 async fn probe_single_x5(
@@ -284,15 +389,19 @@ async fn discover_x5_lan(port: u16, hint_host: &str, deadline_ms: u64) -> Result
     use std::collections::HashSet;
     use std::net::Ipv4Addr;
 
-    let local_ip_str = crate::lan_room::detect_lan_ipv4();
-    let local_ip = local_ip_str.parse::<Ipv4Addr>().ok();
+    let local_ips = detect_x5_scan_local_ipv4s();
+    let local_ip_set: HashSet<Ipv4Addr> = local_ips.iter().copied().collect();
+    let local_ip_str = local_ips
+        .first()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
     let mut seen = HashSet::<Ipv4Addr>::new();
-    let mut candidates = Vec::<Ipv4Addr>::with_capacity(260);
+    let mut candidates = Vec::<Ipv4Addr>::with_capacity(280);
     let mut push_candidate = |ip: Ipv4Addr| {
         if ip.is_loopback() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() {
             return;
         }
-        if local_ip == Some(ip) {
+        if local_ip_set.contains(&ip) {
             return;
         }
         if seen.insert(ip) {
@@ -303,13 +412,24 @@ async fn discover_x5_lan(port: u16, hint_host: &str, deadline_ms: u64) -> Result
     if let Ok(hint_ip) = hint_host.trim().parse::<Ipv4Addr>() {
         push_candidate(hint_ip);
     }
-    // Always probe PetRobot X5 AP hotspot gateway.
+    // Always probe both X5 AP hotspot gateways (current ap0 10.42.0.1 and legacy 192.168.43.100).
+    push_candidate(Ipv4Addr::new(10, 42, 0, 1));
     push_candidate(Ipv4Addr::new(192, 168, 43, 100));
 
-    if let Some(ip) = local_ip
-        && ip.is_private()
-    {
+    let mut subnets = Vec::<String>::new();
+    let mut seen_prefixes = HashSet::<(u8, u8, u8)>::new();
+    for ip in &local_ips {
+        if !ip.is_private() {
+            continue;
+        }
         let [a, b, c, _] = ip.octets();
+        if !seen_prefixes.insert((a, b, c)) {
+            continue;
+        }
+        if subnets.len() >= 2 {
+            break;
+        }
+        subnets.push(format!("{a}.{b}.{c}.0/24"));
         for host_octet in 1u8..=254u8 {
             push_candidate(Ipv4Addr::new(a, b, c, host_octet));
         }
@@ -317,8 +437,8 @@ async fn discover_x5_lan(port: u16, hint_host: &str, deadline_ms: u64) -> Result
 
     let scanned = candidates.len();
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
-    let connect_timeout = std::time::Duration::from_millis(280);
-    let io_timeout = std::time::Duration::from_millis(700);
+    let connect_timeout = std::time::Duration::from_millis(550);
+    let io_timeout = std::time::Duration::from_millis(1600);
     let found = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<serde_json::Value>::new()));
     let mut handles = Vec::with_capacity(candidates.len());
 
@@ -365,6 +485,7 @@ async fn discover_x5_lan(port: u16, hint_host: &str, deadline_ms: u64) -> Result
     Ok(serde_json::json!({
         "ok": true,
         "local_ip": local_ip_str,
+        "subnets": subnets,
         "port": port,
         "scanned": scanned,
         "robots": robots,

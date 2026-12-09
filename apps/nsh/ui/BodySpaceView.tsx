@@ -463,7 +463,7 @@ export function BodySpaceView(props: {
           <Button
             testID="body-x5-scan-btn"
             disabled={status().scanning || status().connecting}
-            onPress={() => void props.store.scanBodyDevices(3500)}
+            onPress={() => void props.store.scanBodyDevices(5000)}
             class="min-h-11 w-full rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 disabled:opacity-40"
           >
             <Text class="text-foreground text-sm font-medium">

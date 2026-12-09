@@ -1235,9 +1235,15 @@ export class BodyRuntime {
     const raw = await this.discoverX5Robots(
       port,
       hintHost,
-      Math.max(1200, Math.min(6000, Math.round(timeoutMs))),
+      Math.max(2000, Math.min(7500, Math.round(timeoutMs))),
     );
-    const parsed = JSON.parse(raw) as { ok?: boolean; robots?: X5DiscoveredRobot[] };
+    const parsed = JSON.parse(raw) as {
+      ok?: boolean;
+      local_ip?: string;
+      subnets?: string[];
+      scanned?: number;
+      robots?: X5DiscoveredRobot[];
+    };
     const robots = Array.isArray(parsed?.robots) ? parsed.robots : [];
     this.discoveredX5.clear();
     const out: LooiDeviceCandidate[] = [];
@@ -1263,6 +1269,16 @@ export class BodyRuntime {
       const rtt = typeof robot.rtt_ms === "number" && Number.isFinite(robot.rtt_ms) ? robot.rtt_ms : 25;
       const rssi = rtt <= 20 ? -42 : rtt <= 60 ? -55 : rtt <= 150 ? -68 : -78;
       out.push({ id, name: label, rssi });
+    }
+    if (out.length === 0) {
+      const subnets = Array.isArray(parsed?.subnets) ? parsed.subnets.filter(Boolean) : [];
+      const scannedCount = typeof parsed?.scanned === "number" ? parsed.scanned : 0;
+      if (subnets.length === 0) {
+        const localIp = parsed?.local_ip || "unknown";
+        this.lastError = `未检测到局域网 Wi-Fi（本机 ${localIp}），请确认手机与 X5 连接同一 Wi-Fi`;
+      } else {
+        this.lastError = `已扫描 ${subnets.join("、")}（${scannedCount} 个地址）未发现 X5，请确认 X5 已通电且手机允许本地网络权限`;
+      }
     }
     return out;
   }
@@ -1576,7 +1592,7 @@ export class BodyRuntime {
       } else if (this.config.mode === "x5_ws") {
         this.connectedDeviceName = `PetRobot X5 (${x5Host})`;
         if (modeChanged && this.discoverX5Robots) {
-          void this.scan(3000);
+          void this.scan(5000);
         }
       } else if (
         this.config.mode === "real_ble" &&
