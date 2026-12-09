@@ -285,6 +285,7 @@ export function createBodyCapability(
     },
     latestCliffState: () => body.latestCliffState(),
     recentSensorPackets: () => body.recentSensorPackets(),
+    isTransportCalibrated: () => body.isTransportCalibrated(),
     subscribeSensorPackets: (listener, scope) => {
       const unsub = body.subscribeSensorPackets(listener);
       const dispose = (scope ?? pluginScope).onDispose(unsub);

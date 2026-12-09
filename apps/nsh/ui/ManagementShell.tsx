@@ -456,24 +456,46 @@ export function ManagementShell(props: {
           >
             <Button
               testID="body-mode-ble"
-              selected={props.store.bodyStatus().mode !== "simulation"}
+              selected={props.store.bodyStatus().mode === "real_ble"}
               onPress={() =>
                 void props.store.configureBody({ mode: "real_ble" })
               }
               class={
-                props.store.bodyStatus().mode !== "simulation"
+                props.store.bodyStatus().mode === "real_ble"
                   ? "min-h-11 px-3 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
                   : "min-h-11 px-3 rounded-full border border-border bg-muted items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
               }
             >
               <Text
                 class={
-                  props.store.bodyStatus().mode !== "simulation"
+                  props.store.bodyStatus().mode === "real_ble"
                     ? "text-primary-foreground text-xs font-semibold"
                     : "text-muted-foreground text-xs font-medium"
                 }
               >
                 {t("bleDock")}
+              </Text>
+            </Button>
+            <Button
+              testID="body-mode-x5"
+              selected={props.store.bodyStatus().mode === "x5_ws"}
+              onPress={() =>
+                void props.store.configureBody({ mode: "x5_ws" })
+              }
+              class={
+                props.store.bodyStatus().mode === "x5_ws"
+                  ? "min-h-11 px-3 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                  : "min-h-11 px-3 rounded-full border border-border bg-muted items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+              }
+            >
+              <Text
+                class={
+                  props.store.bodyStatus().mode === "x5_ws"
+                    ? "text-primary-foreground text-xs font-semibold"
+                    : "text-muted-foreground text-xs font-medium"
+                }
+              >
+                {t("x5WsDock")}
               </Text>
             </Button>
             <Button

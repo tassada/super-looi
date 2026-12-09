@@ -144,6 +144,21 @@ export class TabletopBaseMotionController {
     servo: TabletopServoActuator,
     options?: { readonly signal?: AbortSignal },
   ): Promise<{ readonly profile: TabletopCalibrationProfile; readonly failure?: PluginFailure }> {
+    if (this.host.getBody()?.isTransportCalibrated?.()) {
+      const now = this.host.now ? this.host.now() : Date.now();
+      this.calibration = {
+        ...this.calibration,
+        deadzoneTurn: 12,
+        calibratedAtMs: now,
+        source: "calibrated",
+      };
+      try {
+        this.host.storage.set(STORAGE_CALIBRATION_KEY, this.calibration);
+      } catch {
+        // Ignore storage persistence errors when transport is pre-calibrated.
+      }
+      return { profile: this.calibration };
+    }
     const motion = this.host.getMotion();
     if (!motion || motion.availability() !== "available") {
       return {

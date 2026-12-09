@@ -290,6 +290,7 @@ export interface PluginBodyCapability {
     listener: (packet: BodySensorPacket) => void,
     scope?: EffectScope,
   ): Dispose;
+  isTransportCalibrated?(): boolean;
 }
 
 export interface DeviceCameraFrame {

@@ -48,6 +48,17 @@
         {
           "host": "*",
           "schemes": [
+            "http"
+          ],
+          "port": 18095,
+          "methods": [
+            "GET",
+            "POST"
+          ]
+        },
+        {
+          "host": "*",
+          "schemes": [
             "ws"
           ],
           "methods": [

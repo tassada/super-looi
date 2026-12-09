@@ -18,10 +18,13 @@ import type {
   UserTurnBailResult,
 } from "../runtime/plugins/contracts.js";
 import { createEffectScope } from "../runtime/plugins/effect-scope.js";
-import { parseCliffPacket } from "../runtime/body.js";
+import { BodyRuntime, parseCliffPacket } from "../runtime/body.js";
+import type { Vault } from "../runtime/vault.js";
 import {
   X5_CLIFF_CLEAR_HEX,
   X5_CLIFF_TRIGGERED_HEX,
+  type X5WebSocketEventLike,
+  type X5WebSocketLike,
 } from "@super-looi/looi-driver";
 import {
   DEFAULT_X5_HOST,
@@ -704,4 +707,89 @@ test("X5WsTransport FED9 cliff packets parse cleanly via BodyRuntime.parseCliffP
   const cleared = parseCliffPacket(X5_CLIFF_CLEAR_HEX, 2000);
   assert.ok(cleared !== null);
   assert.equal(cleared.anyTriggered, false);
+});
+
+test("BodyRuntime x5_ws mode connects over X5WsTransport, reports calibrated, and forwards drive/cliff", async () => {
+  const sentFrames: string[] = [];
+  let openedUrl = "";
+  const listeners = new Map<string, Set<(e: X5WebSocketEventLike) => void>>();
+  const mockSocket: X5WebSocketLike = {
+    readyState: 1,
+    send(data: string) {
+      sentFrames.push(data);
+    },
+    close() {},
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+  };
+  const emitMessage = (payload: Record<string, unknown>) => {
+    const raw = JSON.stringify(payload);
+    for (const fn of listeners.get("message") ?? []) {
+      fn({ data: raw });
+    }
+  };
+
+  const vaultStore = new Map<string, string>();
+  const vault: Vault = {
+    get: (k) => vaultStore.get(k) ?? "",
+    set: (k, v) => {
+      vaultStore.set(k, v);
+    },
+    remove: (k) => {
+      vaultStore.delete(k);
+    },
+  };
+  const body = new BodyRuntime({
+    vault,
+    x5WebSocketFactory: (url) => {
+      openedUrl = url;
+      return mockSocket;
+    },
+  });
+
+  await body.configure({
+    mode: "x5_ws",
+    x5Host: "192.168.2.37",
+    x5Port: 18095,
+    x5Token: "tok123",
+    autoConnect: false,
+  });
+  assert.equal(body.isTransportCalibrated(), true);
+
+  const snap = await body.connect();
+  assert.equal(openedUrl, "ws://192.168.2.37:18095/ws/ebc/v1?token=tok123");
+  assert.equal(snap.connected, true);
+  assert.equal(snap.isDocked, true);
+  assert.equal(snap.permission, "granted");
+
+  emitMessage({
+    type: "state",
+    data: { guard_state: "NORMAL", battery_pct: 84, cliff_blocking: false },
+  });
+  await body.readPowerStatus();
+  assert.equal(body.status().powerStatus?.batteryPercent, 84);
+
+  await body.setDriveVector(50, -25);
+  assert.ok(
+    sentFrames.some((raw) => {
+      const parsed = JSON.parse(raw) as { type?: string; u_lin?: number; u_ang?: number };
+      return parsed.type === "drive" && (parsed.u_lin ?? 0) > 0 && (parsed.u_ang ?? 0) > 0;
+    }),
+    `Expected drive frame in sentFrames: ${JSON.stringify(sentFrames)}`,
+  );
+
+  emitMessage({
+    type: "event",
+    event: "SOMATIC_OBSTACLE_STOP",
+    data: {},
+  });
+  assert.equal(body.latestCliffState()?.anyTriggered, true);
+
+  await body.disconnect();
 });

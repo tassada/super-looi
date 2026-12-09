@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { cleanup, computed, effect, signal, Text, View, Scroll, windowSize } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import {
   HorizontalValueSlider,
@@ -77,6 +77,34 @@ export function BodySpaceView(props: {
   const status = () => props.store.bodyStatus();
   const config = () => props.store.bodyConfiguration();
   const isSimulation = () => status().mode === "simulation";
+  const isX5Ws = () => status().mode === "x5_ws";
+  const x5HostDraft = signal(config().x5Host || "192.168.43.100");
+  const x5PortDraft = signal(String(config().x5Port || 18095));
+  const x5TokenDraft = signal(config().x5Token || "");
+
+  effect(() => {
+    const cfg = config();
+    if (cfg.x5Host && !x5HostDraft().trim()) x5HostDraft.set(cfg.x5Host);
+  });
+
+  const connectX5Ws = async () => {
+    const host = x5HostDraft().trim() || "192.168.43.100";
+    const parsedPort = Number.parseInt(x5PortDraft().trim(), 10);
+    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 18095;
+    const token = x5TokenDraft().trim();
+    x5HostDraft.set(host);
+    x5PortDraft.set(String(port));
+    await props.store.configureBody({
+      mode: "x5_ws",
+      x5Host: host,
+      x5Port: port,
+      x5Token: token,
+    });
+    await props.store.connectBodyDevice({
+      deviceId: `x5-ws://${host}:${port}`,
+      deviceName: `PetRobot X5 (${host})`,
+    });
+  };
   const canControlMotion = () => status().connected && !status().connecting;
   const canControlLight = () => status().connected && !status().connecting;
   const connectionBusy = () => status().scanning || status().connecting;
@@ -421,7 +449,60 @@ export function BodySpaceView(props: {
         </Text>
       </If>
 
+      {/* X5 Direct WebSocket Connection Form */}
+      <If when={isX5Ws()}>
+        <View class="border-t border-border pt-2 gap-2">
+          <Text class="text-muted-foreground text-xs">
+            {t("x5WsHint")}
+          </Text>
+          <View class="flex-row gap-2">
+            <View class="flex-1 gap-1">
+              <Text class="text-muted-foreground text-xs font-medium">{t("x5HostLabel")}</Text>
+              <Input
+                testID="body-x5-host-input"
+                value={x5HostDraft()}
+                placeholder="192.168.2.37"
+                onChange={(e) => x5HostDraft.set(e.value)}
+                class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
+              />
+            </View>
+            <View class="w-24 gap-1">
+              <Text class="text-muted-foreground text-xs font-medium">{t("x5PortLabel")}</Text>
+              <Input
+                testID="body-x5-port-input"
+                value={x5PortDraft()}
+                placeholder="18095"
+                onChange={(e) => x5PortDraft.set(e.value)}
+                class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
+              />
+            </View>
+          </View>
+          <View class="gap-1">
+            <Text class="text-muted-foreground text-xs font-medium">{t("x5TokenLabel")}</Text>
+            <Input
+              testID="body-x5-token-input"
+              value={x5TokenDraft()}
+              placeholder=""
+              onChange={(e) => x5TokenDraft.set(e.value)}
+              class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
+            />
+          </View>
+          <If when={!status().connected && !status().connecting}>
+            <Button
+              testID="body-x5-connect-btn"
+              onPress={() => void connectX5Ws()}
+              class="min-h-11 w-full rounded-xl bg-primary items-center justify-center active:opacity-75"
+            >
+              <Text class="text-primary-foreground text-sm font-semibold">
+                {t("x5ConnectBtn")}
+              </Text>
+            </Button>
+          </If>
+        </View>
+      </If>
+
       {/* Other Available Docks Section */}
+      <If when={!isX5Ws()}>
       <View class="border-t border-border pt-1.5 gap-1">
         <Text class="text-muted-foreground text-xs font-medium">
           {status().connected ? t("otherAvailableDocks") : t("nearbyDocks")}
@@ -475,6 +556,7 @@ export function BodySpaceView(props: {
           </View>
         </If>
       </View>
+      </If>
 
       {/* Bottom Connection Action */}
       <If when={status().connected || status().connecting || config().savedDeviceId}>
@@ -506,7 +588,7 @@ export function BodySpaceView(props: {
         </If>
       </View>
       </If>
-      <If when={!isSimulation() && !!config().savedDeviceId}>
+      <If when={!isSimulation() && !isX5Ws() && !!config().savedDeviceId}>
         <Button
           testID="body-forget-saved-btn"
           onPress={() => void props.store.forgetSavedDock()}

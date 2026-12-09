@@ -262,8 +262,8 @@ export interface ResolvedLightCardBody {brightnessPercent:number;controllable:bo
 export interface ResolvedOfflineCardBody {title:string;subtitle:string;footnote?:string}
 export interface ResolvedApplianceCardView {span:TileSpan;isExpanded:boolean;header:{title:string;subtitle:string;trailing:CardHeaderTrailing};offlineBody?:ResolvedOfflineCardBody;cycleBody?:ResolvedCycleCardBody;vacuumBody?:ResolvedVacuumCardBody;climateBody?:ResolvedClimateCardBody;cameraBody?:ResolvedCameraCardBody;lightBody?:ResolvedLightCardBody;multiGangChannels?:MultiGangChannel[];quickActions?:ApplianceActionTrigger[]}
 export function resolveApplianceCardView(appliance:HomeAppliance,span?:TileSpan):ResolvedApplianceCardView;
-export type BodyConnectionMode = "disabled" | "real_ble" | "simulation";
-export interface BodyConfiguration {mode:BodyConnectionMode;savedDeviceId:string;savedDeviceName:string;autoConnect:boolean}
+export type BodyConnectionMode = "disabled" | "real_ble" | "simulation" | "x5_ws";
+export interface BodyConfiguration {mode:BodyConnectionMode;savedDeviceId:string;savedDeviceName:string;autoConnect:boolean;x5Host?:string;x5Port?:number;x5Token?:string}
 export interface BodyCandidate {id:string;name:string;rssi:number|null}
 export interface BodyPowerStatus {batteryPercent:number;externalPower:boolean}
 export interface BodyMotionVector {speed:number;turn:number}

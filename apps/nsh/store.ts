@@ -751,6 +751,9 @@ export function createAppStore() {
     savedDeviceId: "",
     savedDeviceName: "LOOI 桌面底座",
     autoConnect: true,
+    x5Host: "192.168.43.100",
+    x5Port: 18095,
+    x5Token: "",
   });
   const bodyStatus = signal<BodyStatusSnapshot>({
     mode: "real_ble",

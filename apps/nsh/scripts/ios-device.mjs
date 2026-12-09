@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /** NSH 0.4's dev host only supports simulators. Device runs use its iOS package. */
@@ -6,6 +7,8 @@ export async function runIosDevice({ binary, app, entry, device, env, config, pr
   const identity = config.IOS_SIGN_IDENTITY ?? process.env.IOS_SIGN_IDENTITY;
   const profile = config.IOS_PROVISIONING_PROFILE ?? process.env.IOS_PROVISIONING_PROFILE;
   if (!identity || !profile) throw new Error("Set IOS_SIGN_IDENTITY and IOS_PROVISIONING_PROFILE in .env for iPhone device builds");
+  const nshManifest = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
+  const bundleId = config.IOS_BUNDLE_ID ?? process.env.IOS_BUNDLE_ID ?? nshManifest.id ?? "com.superlooi.app";
   const invoke = (command, args) => {
     const result = spawnSync(command, args, { cwd: app, env, stdio: "inherit" });
     if (result.status !== 0) throw new Error(`iPhone device command failed: ${command}`);
@@ -14,7 +17,7 @@ export async function runIosDevice({ binary, app, entry, device, env, config, pr
   invoke(binary, ["package", entry ?? app, "--target", "ios", "--out", out,
     "--sign", identity, "--profile", resolve(profile)]);
   invoke("xcrun", ["devicectl", "device", "install", "app", "--device", device, resolve(out, "Super LOOI.app")]);
-  const args = ["devicectl", "device", "process", "launch", "--device", device, "--terminate-existing", "--console", "com.superlooi.app"];
+  const args = ["devicectl", "device", "process", "launch", "--device", device, "--terminate-existing", "--console", bundleId];
   if (!probe) { invoke("xcrun", args); return; }
   await new Promise((resolve, reject) => {
     const child = spawn("xcrun", args, { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
