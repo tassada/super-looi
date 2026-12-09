@@ -16,6 +16,7 @@ import {
   type LooiDeviceCandidate,
   type LooiPowerStatus,
   type NativeBleAdapter,
+  type X5DiscoveredRobot,
   type X5WebSocketFactory,
 } from "../../../packages/looi-driver/src/index.js";
 import type { Vault } from "./vault.js";
@@ -632,12 +633,21 @@ export interface BodyRuntimeOptions {
   dockGreetingLeadMs?: number;
   dockGreetingSettleMs?: number;
   x5WebSocketFactory?: X5WebSocketFactory;
+  discoverX5Robots?: (port: number, hintHost: string, timeoutMs: number) => Promise<string>;
 }
 
 const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [1200, 2500, 4500];
 const DOCK_GREETING_PERK_DEGREES = 67;
 const DOCK_GREETING_REST_DEGREES = 55;
 const TOOL_HEAD_STEP_DEGREES = 5;
+
+function parseX5WsDeviceId(raw: string): { host: string; port: number } | null {
+  const m = /^x5-ws:\/\/([^:/\s]+)(?::(\d+))?$/i.exec(raw.trim());
+  if (!m || !m[1]) return null;
+  const port = m[2] ? Number.parseInt(m[2], 10) : X5_DEFAULT_PORT;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  return { host: m[1].trim(), port };
+}
 
 export class BodyRuntime {
   private config: BodyConfiguration = {
@@ -654,7 +664,14 @@ export class BodyRuntime {
   private bleTransport: CrossPlatformBleTransport | null = null;
   private simTransport: SimulatedBleTransport | null = null;
   private x5Transport: X5WsTransport | null = null;
+  private x5WsPath = "/ws/ebc/v1";
+  private readonly discoveredX5 = new Map<string, X5DiscoveredRobot>();
   private readonly x5WebSocketFactory?: X5WebSocketFactory;
+  private readonly discoverX5Robots?: (
+    port: number,
+    hintHost: string,
+    timeoutMs: number,
+  ) => Promise<string>;
   private supervisor: BodySupervisor;
   private candidates: LooiDeviceCandidate[] = [];
   private scanning = false;
@@ -714,6 +731,7 @@ export class BodyRuntime {
     this.dockGreetingLeadMs = options.dockGreetingLeadMs ?? 40;
     this.dockGreetingSettleMs = options.dockGreetingSettleMs ?? 240;
     this.x5WebSocketFactory = options.x5WebSocketFactory;
+    this.discoverX5Robots = options.discoverX5Robots;
     this.loadVault();
     if (options.nativePort) {
       this.nativePort = options.nativePort;
@@ -1176,8 +1194,15 @@ export class BodyRuntime {
       const x5 = new X5WsTransport({
         host,
         port,
+        wsPath: this.x5WsPath,
         apiToken: this.config.x5Token ?? "",
         webSocketFactory: this.x5WebSocketFactory,
+        onProtocolAligned: (alignment) => {
+          if (alignment.displayName) {
+            this.connectedDeviceName = alignment.displayName;
+            this.notifyStatusListeners();
+          }
+        },
       });
       this.x5Transport = x5;
       return new BodySupervisor(x5, events);
@@ -1199,6 +1224,80 @@ export class BodyRuntime {
 
   public isTransportCalibrated(): boolean {
     return this.supervisor.isTransportCalibrated();
+  }
+
+  private async scanX5Candidates(timeoutMs: number): Promise<LooiDeviceCandidate[]> {
+    const port = this.resolveX5Port();
+    const hintHost = (this.config.x5Host ?? X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST;
+    if (!this.discoverX5Robots) {
+      return this.x5Transport ? this.x5Transport.scanCandidates(timeoutMs) : [];
+    }
+    const raw = await this.discoverX5Robots(
+      port,
+      hintHost,
+      Math.max(1200, Math.min(6000, Math.round(timeoutMs))),
+    );
+    const parsed = JSON.parse(raw) as { ok?: boolean; robots?: X5DiscoveredRobot[] };
+    const robots = Array.isArray(parsed?.robots) ? parsed.robots : [];
+    this.discoveredX5.clear();
+    const out: LooiDeviceCandidate[] = [];
+    for (const robot of robots) {
+      if (!robot || typeof robot.host !== "string" || !robot.host.trim()) continue;
+      const rHost = robot.host.trim();
+      const rPort =
+        typeof robot.port === "number" && Number.isInteger(robot.port) && robot.port > 0
+          ? robot.port
+          : port;
+      const id = `x5-ws://${rHost}:${rPort}`;
+      this.discoveredX5.set(id, robot);
+      const baseName = (robot.display_name || `PetRobot X5 (${rHost})`).trim();
+      const modeTag =
+        robot.active_mode && robot.active_mode !== "UNKNOWN" ? ` · ${robot.active_mode}` : "";
+      const batTag =
+        typeof robot.battery_pct === "number" && robot.battery_pct >= 0
+          ? ` · ${robot.battery_pct}%`
+          : "";
+      const label = baseName.includes(rHost)
+        ? `${baseName}${modeTag}${batTag}`
+        : `${baseName} (${rHost})${modeTag}${batTag}`;
+      const rtt = typeof robot.rtt_ms === "number" && Number.isFinite(robot.rtt_ms) ? robot.rtt_ms : 25;
+      const rssi = rtt <= 20 ? -42 : rtt <= 60 ? -55 : rtt <= 150 ? -68 : -78;
+      out.push({ id, name: label, rssi });
+    }
+    return out;
+  }
+
+  private alignX5TargetBeforeConnect(
+    host: string,
+    port: number,
+    meta?: X5DiscoveredRobot,
+  ): string | null {
+    let nextWsPath = "/ws/ebc/v1";
+    if (meta) {
+      const proto = String(meta.protocol ?? "ebc/1").trim().toLowerCase();
+      const ver = Number(meta.protocol_version ?? 1);
+      if (proto !== "ebc/1" || ver !== 1) {
+        return `协议不兼容：车端为 ${proto || "unknown"} (v${ver})，App 仅支持 ebc/1 (v1)`;
+      }
+      if (meta.auth_required === true && !(this.config.x5Token ?? "").trim()) {
+        return "该 X5 已启用访问令牌鉴权，请先在下方填写访问令牌后再连接";
+      }
+      if (typeof meta.ws_path === "string" && meta.ws_path.trim().startsWith("/")) {
+        nextWsPath = meta.ws_path.trim();
+      }
+    }
+    const needsRebuild =
+      !this.x5Transport ||
+      host !== ((this.config.x5Host ?? X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST) ||
+      port !== this.resolveX5Port() ||
+      nextWsPath !== this.x5WsPath;
+    if (needsRebuild) {
+      this.config.x5Host = host;
+      this.config.x5Port = port;
+      this.x5WsPath = nextWsPath;
+      this.supervisor = this.buildSupervisorForMode("x5_ws");
+    }
+    return null;
   }
 
   public attachNativeBle(port: NativeBlePort | null): BodyStatusSnapshot {
@@ -1476,6 +1575,9 @@ export class BodyRuntime {
         this.setSimulatedDock(true);
       } else if (this.config.mode === "x5_ws") {
         this.connectedDeviceName = `PetRobot X5 (${x5Host})`;
+        if (modeChanged && this.discoverX5Robots) {
+          void this.scan(3000);
+        }
       } else if (
         this.config.mode === "real_ble" &&
         this.config.autoConnect &&
@@ -1519,7 +1621,7 @@ export class BodyRuntime {
             this.scanCompleted = true;
           }
         } else if (this.config.mode === "x5_ws" && this.x5Transport) {
-          const candidates = await this.x5Transport.scanCandidates(timeoutMs);
+          const candidates = await this.scanX5Candidates(timeoutMs);
           if (request === this.scanRequest) {
             this.candidates = candidates;
             this.scanCompleted = true;
@@ -1582,15 +1684,27 @@ export class BodyRuntime {
         : undefined) ?? this.candidates[0];
     const x5Host = (this.config.x5Host ?? X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST;
     const x5Port = this.resolveX5Port();
+    let activeX5Host = x5Host;
+    let activeX5Port = x5Port;
+    if (this.config.mode === "x5_ws" && target?.deviceId) {
+      const parsedTarget = parseX5WsDeviceId(target.deviceId);
+      if (parsedTarget) {
+        activeX5Host = parsedTarget.host;
+        activeX5Port = parsedTarget.port;
+      }
+    }
     const resolvedId =
       target?.deviceId?.trim() ||
-      (this.config.mode === "x5_ws" ? `x5-ws://${x5Host}:${x5Port}` : "") ||
+      (this.config.mode === "x5_ws" ? `x5-ws://${activeX5Host}:${activeX5Port}` : "") ||
       this.config.savedDeviceId ||
       candidate?.id ||
       (this.config.mode === "simulation" ? DEFAULT_SIM_CANDIDATES[0].id : "");
+    const discoveredMeta =
+      this.config.mode === "x5_ws" ? this.discoveredX5.get(resolvedId) : undefined;
     const resolvedName =
       target?.deviceName?.trim() ||
-      (this.config.mode === "x5_ws" ? `PetRobot X5 (${x5Host})` : "") ||
+      (discoveredMeta?.display_name ? discoveredMeta.display_name : "") ||
+      (this.config.mode === "x5_ws" ? `PetRobot X5 (${activeX5Host})` : "") ||
       candidate?.name ||
       this.config.savedDeviceName ||
       "LOOI 桌面底座";
@@ -1618,6 +1732,17 @@ export class BodyRuntime {
           this.lastError = "@looi:body_ble_device_unavailable";
           return;
         }
+        if (this.config.mode === "x5_ws") {
+          const alignmentError = this.alignX5TargetBeforeConnect(
+            activeX5Host,
+            activeX5Port,
+            discoveredMeta,
+          );
+          if (alignmentError) {
+            this.lastError = alignmentError;
+            return;
+          }
+        }
         const snap = this.supervisor.getSnapshot();
         if (snap.state !== "disconnected" && snap.state !== "fault") {
           await this.supervisor.disconnect();
@@ -1639,8 +1764,15 @@ export class BodyRuntime {
           this.saveVault();
           this.autoReconnectAttempt = 0;
         } else if (this.config.mode === "x5_ws") {
-          this.connectedDeviceId = resolvedId || `x5-ws://${x5Host}:${x5Port}`;
-          this.connectedDeviceName = resolvedName || `PetRobot X5 (${x5Host})`;
+          const aligned = this.x5Transport?.getProtocolAlignment();
+          this.connectedDeviceId = resolvedId || `x5-ws://${activeX5Host}:${activeX5Port}`;
+          this.connectedDeviceName =
+            aligned?.displayName || resolvedName || `PetRobot X5 (${activeX5Host})`;
+          this.config.x5Host = activeX5Host;
+          this.config.x5Port = activeX5Port;
+          this.config.savedDeviceId = this.connectedDeviceId;
+          this.config.savedDeviceName = this.connectedDeviceName;
+          this.saveVault();
         } else {
           this.connectedDeviceId = resolvedId || DEFAULT_SIM_CANDIDATES[0].id;
           this.connectedDeviceName =

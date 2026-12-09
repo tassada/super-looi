@@ -101,7 +101,13 @@ export class MobileRuntime {
   constructor(
     private readonly vault: Vault,
     private readonly releaseHost: () => void,
-    options?: { developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages; connect?: PluginWebSocketConnector; preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader; platform?: string },
+    options?: {
+      developmentPackages?: import("./plugins/distribution.js").DevelopmentPackages;
+      connect?: PluginWebSocketConnector;
+      preparePluginUi?: import("./plugins/distribution.js").PluginUiLoader;
+      platform?: string;
+      discoverX5Robots?: (port: number, hintHost: string, timeoutMs: number) => Promise<string>;
+    },
   ) {
     try {
       new AgentTaskStore("/home/agent/tasks", this.storage.tasks);
@@ -121,6 +127,7 @@ export class MobileRuntime {
 
       this.body = new BodyRuntime({
         vault,
+        discoverX5Robots: options?.discoverX5Robots,
         assertUiAction: (action) => {
           if (!action) {
             this.assertOpen();

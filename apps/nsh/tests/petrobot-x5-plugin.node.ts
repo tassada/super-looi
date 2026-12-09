@@ -793,3 +793,114 @@ test("BodyRuntime x5_ws mode connects over X5WsTransport, reports calibrated, an
 
   await body.disconnect();
 });
+
+test("BodyRuntime x5_ws auto-scans LAN robots and aligns protocol/ws_path/auth before connecting", async () => {
+  const openedUrls: string[] = [];
+  const listeners = new Map<string, Set<(e: X5WebSocketEventLike) => void>>();
+  const mockSocket: X5WebSocketLike = {
+    readyState: 1,
+    send() {},
+    close() {},
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+  };
+  const vaultStore = new Map<string, string>();
+  const vault: Vault = {
+    get: (k) => vaultStore.get(k) ?? "",
+    set: (k, v) => {
+      vaultStore.set(k, v);
+    },
+    remove: (k) => {
+      vaultStore.delete(k);
+    },
+  };
+
+  const body = new BodyRuntime({
+    vault,
+    x5WebSocketFactory: (url) => {
+      openedUrls.push(url);
+      return mockSocket;
+    },
+    discoverX5Robots: async () =>
+      JSON.stringify({
+        ok: true,
+        local_ip: "192.168.3.30",
+        scanned: 255,
+        robots: [
+          {
+            host: "192.168.3.88",
+            port: 18095,
+            robot_id: "x5-93376d30",
+            hostname: "X5-1",
+            display_name: "PetRobot X5 (X5-1)",
+            protocol: "ebc/1",
+            protocol_version: 1,
+            ws_path: "/ws/ebc/v1",
+            auth_required: false,
+            active_mode: "COMPANION_INTERACT",
+            battery_pct: 91,
+            companion_permitted: true,
+            rtt_ms: 12,
+          },
+          {
+            host: "192.168.3.89",
+            port: 18095,
+            robot_id: "x5-future",
+            hostname: "X5-v2",
+            display_name: "PetRobot X5 (v2)",
+            protocol: "ebc/2",
+            protocol_version: 2,
+            ws_path: "/ws/ebc/v2",
+            auth_required: false,
+            rtt_ms: 15,
+          },
+          {
+            host: "192.168.3.90",
+            port: 18095,
+            robot_id: "x5-locked",
+            hostname: "X5-Locked",
+            display_name: "PetRobot X5 (Locked)",
+            protocol: "ebc/1",
+            protocol_version: 1,
+            ws_path: "/ws/ebc/v1",
+            auth_required: true,
+            rtt_ms: 18,
+          },
+        ],
+      }),
+  });
+
+  await body.configure({ mode: "x5_ws", autoConnect: false });
+  const scanned = await body.scan(2500);
+  assert.equal(scanned.scanCompleted, true);
+  assert.equal(scanned.candidates.length, 3);
+  assert.equal(scanned.candidates[0]?.id, "x5-ws://192.168.3.88:18095");
+  assert.match(scanned.candidates[0]?.name ?? "", /X5-1.*91%/);
+
+  // Protocol mismatch must be rejected cleanly before opening WS
+  const badProto = await body.connect({ deviceId: "x5-ws://192.168.3.89:18095" });
+  assert.equal(badProto.connected, false);
+  assert.match(badProto.error ?? "", /协议不兼容/);
+  assert.equal(openedUrls.length, 0);
+
+  // Auth-required robot without token must prompt clearly
+  const needAuth = await body.connect({ deviceId: "x5-ws://192.168.3.90:18095" });
+  assert.equal(needAuth.connected, false);
+  assert.match(needAuth.error ?? "", /访问令牌/);
+  assert.equal(openedUrls.length, 0);
+
+  // Aligned v1 robot connects and persists host/port
+  const okSnap = await body.connect({ deviceId: "x5-ws://192.168.3.88:18095" });
+  assert.equal(okSnap.connected, true);
+  assert.equal(openedUrls[0], "ws://192.168.3.88:18095/ws/ebc/v1");
+  assert.equal(body.configuration().x5Host, "192.168.3.88");
+  assert.equal(body.configuration().x5Port, 18095);
+
+  await body.disconnect();
+});

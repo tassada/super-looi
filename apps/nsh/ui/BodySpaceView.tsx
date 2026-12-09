@@ -84,7 +84,12 @@ export function BodySpaceView(props: {
 
   effect(() => {
     const cfg = config();
-    if (cfg.x5Host && !x5HostDraft().trim()) x5HostDraft.set(cfg.x5Host);
+    if (cfg.x5Host && status().mode === "x5_ws" && status().connected) {
+      x5HostDraft.set(cfg.x5Host);
+      if (cfg.x5Port) x5PortDraft.set(String(cfg.x5Port));
+    } else if (cfg.x5Host && !x5HostDraft().trim()) {
+      x5HostDraft.set(cfg.x5Host);
+    }
   });
 
   const connectX5Ws = async () => {
@@ -455,6 +460,16 @@ export function BodySpaceView(props: {
           <Text class="text-muted-foreground text-xs">
             {t("x5WsHint")}
           </Text>
+          <Button
+            testID="body-x5-scan-btn"
+            disabled={status().scanning || status().connecting}
+            onPress={() => void props.store.scanBodyDevices(3500)}
+            class="min-h-11 w-full rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 disabled:opacity-40"
+          >
+            <Text class="text-foreground text-sm font-medium">
+              {status().scanning ? t("scanningNearbyDocks") : t("x5ScanBtn")}
+            </Text>
+          </Button>
           <View class="flex-row gap-2">
             <View class="flex-1 gap-1">
               <Text class="text-muted-foreground text-xs font-medium">{t("x5HostLabel")}</Text>
@@ -501,11 +516,14 @@ export function BodySpaceView(props: {
         </View>
       </If>
 
-      {/* Other Available Docks Section */}
-      <If when={!isX5Ws()}>
+      {/* Other Available Docks / Discovered X5 Section */}
       <View class="border-t border-border pt-1.5 gap-1">
         <Text class="text-muted-foreground text-xs font-medium">
-          {status().connected ? t("otherAvailableDocks") : t("nearbyDocks")}
+          {isX5Ws()
+            ? t("x5NearbyRobots")
+            : status().connected
+              ? t("otherAvailableDocks")
+              : t("nearbyDocks")}
         </Text>
         <If
           when={otherCandidates().length > 0}
@@ -515,7 +533,9 @@ export function BodySpaceView(props: {
                 {status().scanning
                   ? t("scanningNearbyDocks")
                   : status().scanCompleted
-                    ? t(status().connected ? "noOtherDocksFound" : "noNearbyDocksFound")
+                    ? isX5Ws()
+                      ? t("x5NoRobotsFound")
+                      : t(status().connected ? "noOtherDocksFound" : "noNearbyDocksFound")
                     : status().error
                       ? t("retryScanDock")
                     : t("scanToChooseDock")}
@@ -556,7 +576,6 @@ export function BodySpaceView(props: {
           </View>
         </If>
       </View>
-      </If>
 
       {/* Bottom Connection Action */}
       <If when={status().connected || status().connecting || config().savedDeviceId}>

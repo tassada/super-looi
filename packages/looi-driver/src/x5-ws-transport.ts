@@ -88,14 +88,51 @@ export interface X5CalibrationInfo {
   readonly capabilities: Record<string, unknown> | null;
 }
 
+export interface X5ProtocolAlignment {
+  readonly protocol: string;
+  readonly protocolVersion: number;
+  readonly robotId: string;
+  readonly hostname: string;
+  readonly displayName: string;
+  readonly wsPath: string;
+  readonly capabilitiesHash: string;
+}
+
+export interface X5DiscoveredRobot {
+  readonly host: string;
+  readonly port: number;
+  readonly robot_id: string;
+  readonly hostname: string;
+  readonly display_name: string;
+  readonly model?: string;
+  readonly protocol: string;
+  readonly protocol_version: number;
+  readonly ws_path?: string;
+  readonly mcp_path?: string;
+  readonly auth_required?: boolean;
+  readonly calibrated?: boolean;
+  readonly deadzone?: number;
+  readonly stack_running?: boolean;
+  readonly active_mode?: string;
+  readonly guard_state?: string;
+  readonly battery_pct?: number;
+  readonly chassis_online?: boolean;
+  readonly companion_permitted?: boolean;
+  readonly capabilities_hash?: string;
+  readonly rtt_ms?: number;
+  readonly legacy_health_only?: boolean;
+}
+
 export interface X5WsTransportOptions {
   readonly host?: string;
   readonly port?: number;
+  readonly wsPath?: string;
   readonly apiToken?: string;
   readonly connectTimeoutMs?: number;
   readonly driveTtlMs?: number;
   readonly webSocketFactory?: X5WebSocketFactory;
   readonly onCalibrationReady?: (info: X5CalibrationInfo) => void;
+  readonly onProtocolAligned?: (alignment: X5ProtocolAlignment) => void;
   readonly onState?: (state: X5StateSnapshot) => void;
   readonly onBodyEvent?: (event: X5BodyEventMessage) => void;
 }
@@ -115,10 +152,16 @@ export interface X5GimbalLookFrame {
 }
 
 /** Build the EBC-v1 WebSocket URL (embedding `?token=` when apiToken is configured). */
-export function buildX5WsUrl(host: string, port: number, apiToken?: string): string {
+export function buildX5WsUrl(
+  host: string,
+  port: number,
+  apiToken?: string,
+  wsPath = "/ws/ebc/v1",
+): string {
   const cleanHost = host.trim() || X5_DEFAULT_HOST;
   const cleanPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : X5_DEFAULT_PORT;
-  const base = `ws://${cleanHost}:${cleanPort}/ws/ebc/v1`;
+  const normalizedPath = wsPath.trim().startsWith("/") ? wsPath.trim() : "/ws/ebc/v1";
+  const base = `ws://${cleanHost}:${cleanPort}${normalizedPath}`;
   const tok = (apiToken ?? "").trim();
   return tok ? `${base}?token=${encodeURIComponent(tok)}` : base;
 }
@@ -206,11 +249,13 @@ function isObstacleOrCliffActive(state: X5StateSnapshot): boolean {
 export class X5WsTransport implements LooiBleTransport {
   private readonly host: string;
   private readonly port: number;
+  private readonly wsPath: string;
   private readonly apiToken: string;
   private readonly connectTimeoutMs: number;
   private readonly driveTtlMs: number;
   private readonly wsFactory: X5WebSocketFactory;
   private readonly onCalibrationReady?: (info: X5CalibrationInfo) => void;
+  private readonly onProtocolAligned?: (alignment: X5ProtocolAlignment) => void;
   private readonly onState?: (state: X5StateSnapshot) => void;
   private readonly onBodyEvent?: (event: X5BodyEventMessage) => void;
 
@@ -225,6 +270,7 @@ export class X5WsTransport implements LooiBleTransport {
   private cliffActive = false;
   private lastState: X5StateSnapshot | null = null;
   private lastCapabilities: Record<string, unknown> | null = null;
+  private lastAlignment: X5ProtocolAlignment | null = null;
 
   private readonly notificationListeners = new Map<
     CharacteristicKey,
@@ -238,13 +284,20 @@ export class X5WsTransport implements LooiBleTransport {
       typeof options.port === "number" && Number.isInteger(options.port) && options.port > 0
         ? options.port
         : X5_DEFAULT_PORT;
+    const rawPath = (options.wsPath ?? "/ws/ebc/v1").trim();
+    this.wsPath = rawPath.startsWith("/") ? rawPath : "/ws/ebc/v1";
     this.apiToken = (options.apiToken ?? "").trim();
     this.connectTimeoutMs = Math.max(200, options.connectTimeoutMs ?? 5000);
     this.driveTtlMs = Math.max(30, Math.min(150, options.driveTtlMs ?? X5_DRIVE_TTL_MS));
     this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory;
     this.onCalibrationReady = options.onCalibrationReady;
+    this.onProtocolAligned = options.onProtocolAligned;
     this.onState = options.onState;
     this.onBodyEvent = options.onBodyEvent;
+  }
+
+  public getProtocolAlignment(): X5ProtocolAlignment | null {
+    return this.lastAlignment ? { ...this.lastAlignment } : null;
   }
 
   /** X5 chassis runs closed-loop VIO yaw & breakaway shaping; skip LOOI base blind calibration. */
@@ -287,7 +340,7 @@ export class X5WsTransport implements LooiBleTransport {
     this.docked = true;
     this.cliffActive = false;
 
-    const url = buildX5WsUrl(this.host, this.port, this.apiToken);
+    const url = buildX5WsUrl(this.host, this.port, this.apiToken, this.wsPath);
     const headers: Record<string, string> = {};
     if (this.apiToken) {
       headers["X-EBC-Token"] = this.apiToken;
@@ -587,6 +640,24 @@ export class X5WsTransport implements LooiBleTransport {
       if (parsed.capabilities && typeof parsed.capabilities === "object") {
         this.lastCapabilities = parsed.capabilities as Record<string, unknown>;
       }
+      const alignment: X5ProtocolAlignment = {
+        protocol: typeof parsed.protocol === "string" ? parsed.protocol : "ebc/1",
+        protocolVersion:
+          typeof parsed.protocol_version === "number" && Number.isInteger(parsed.protocol_version)
+            ? parsed.protocol_version
+            : 1,
+        robotId: typeof parsed.robot_id === "string" ? parsed.robot_id : "",
+        hostname: typeof parsed.hostname === "string" ? parsed.hostname : this.host,
+        displayName:
+          typeof parsed.display_name === "string"
+            ? parsed.display_name
+            : `PetRobot X5 (${this.host})`,
+        wsPath: typeof parsed.ws_path === "string" ? parsed.ws_path : this.wsPath,
+        capabilitiesHash:
+          typeof parsed.capabilities_hash === "string" ? parsed.capabilities_hash : "",
+      };
+      this.lastAlignment = alignment;
+      this.onProtocolAligned?.(alignment);
       if (parsed.state && typeof parsed.state === "object") {
         this.applyStateSnapshot(parsed.state as X5StateSnapshot);
       }
