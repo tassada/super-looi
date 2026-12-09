@@ -4,23 +4,24 @@ export const PETROBOT_X5_PLUGIN_ID = "petrobot-x5";
 
 export const petrobotX5Manifest: PluginManifest = {
   id: PETROBOT_X5_PLUGIN_ID,
-  version: "0.1.0",
+  version: "0.2.0",
   minHostApiVersion: 7,
   category: "connectors",
   icon: "sparkles",
   name: {
-    "zh-CN": "PetRobot X5 具身连接器",
-    "en-US": "PetRobot X5 Embodied Bridge",
+    "zh-CN": "DeepanoBot",
+    "en-US": "DeepanoBot",
   },
   summary: {
-    "zh-CN": "通过局域网 EBC-v1 协议直连 RDK X5 机器人底盘，提供语音语义控车、体感表情联动与前置人脸微转",
-    "en-US": "Connect to RDK X5 robot over LAN EBC-v1 for semantic control, somatic expression sync, and face micro-turning",
+    "zh-CN": "自动发现并连接局域网 DeepanoBot 机器人，按需勾选开放 MCP 能力、固定运动档位与前置人脸微转",
+    "en-US": "Auto-discover and connect to DeepanoBot over LAN with selectable MCP capabilities, fixed speed preset, and front-camera face micro-turn",
   },
   author: {
     name: "Deepano",
     verified: true,
   },
   permissions: [
+    "body.motion",
     "network.websocket",
     "network.https",
     "storage.secrets",

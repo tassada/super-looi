@@ -3,8 +3,14 @@ import { ActionButton, SwitchRow, TextField } from "../../../ui/Controls";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
+  DEFAULT_ENABLED_CAPABILITIES,
+  DEFAULT_SPEED_PRESET,
   DEFAULT_X5_HOST,
   DEFAULT_X5_PORT,
+  SPEED_PRESET_SCALES,
+  type DeepanoBotCapabilitiesConfig,
+  type DeepanoBotDiscoveredRobot,
+  type DeepanoBotSpeedPreset,
   type PetRobotX5Command,
   type PetRobotX5State,
 } from "../contracts";
@@ -12,9 +18,11 @@ import {
 export function PetRobotX5SettingsView(props: {
   ctx: PluginViewContext<PetRobotX5State, PetRobotX5Command>;
 }) {
+  const showManualOverride = signal(false);
   const hostDraft = signal<string | null>(null);
   const portDraft = signal<string | null>(null);
   const tokenDraft = signal("");
+  const enrollNameDraft = signal("");
   const localError = signal("");
 
   const isEn = () => props.ctx.locale() === "en-US";
@@ -23,9 +31,16 @@ export function PetRobotX5SettingsView(props: {
   const enabled = () => props.ctx.enabled();
   const state = () => props.ctx.state();
   const connState = () => state()?.connectionState ?? "disconnected";
+  const isConnected = () => connState() === "connected";
+  const scanning = () => Boolean(state()?.scanning);
+  const discovered = () => state()?.discoveredRobots ?? [];
 
   const hostValue = () => hostDraft() ?? state()?.config?.x5Host ?? DEFAULT_X5_HOST;
   const portValue = () => portDraft() ?? String(state()?.config?.x5Port ?? DEFAULT_X5_PORT);
+  const capsConfig = (): DeepanoBotCapabilitiesConfig =>
+    state()?.config?.enabledCapabilities ?? DEFAULT_ENABLED_CAPABILITIES;
+  const speedPreset = (): DeepanoBotSpeedPreset =>
+    state()?.config?.speedPreset ?? DEFAULT_SPEED_PRESET;
 
   const statusDotClass = () => {
     if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
@@ -44,9 +59,10 @@ export function PetRobotX5SettingsView(props: {
 
   const statusLabel = () => {
     if (!enabled()) return isEn() ? "Disabled" : "已停用";
+    if (scanning()) return isEn() ? "Scanning LAN..." : "正在自动扫描局域网...";
     switch (connState()) {
       case "connected":
-        return isEn() ? "Connected (EBC-v1)" : "已连接（EBC-v1）";
+        return isEn() ? "Connected" : "已自动连接";
       case "connecting":
         return isEn() ? "Connecting..." : "正在连接...";
       case "reconnecting":
@@ -55,6 +71,17 @@ export function PetRobotX5SettingsView(props: {
         return isEn() ? "Connection Error" : "连接异常";
       default:
         return isEn() ? "Disconnected" : "未连接";
+    }
+  };
+
+  const sourceLabel = () => {
+    switch (state()?.connectionSource) {
+      case "body_sync":
+        return isEn() ? "Auto-synced with Base" : "已跟随底座自动同步";
+      case "manual":
+        return isEn() ? "Manual Override" : "手动地址覆盖";
+      default:
+        return isEn() ? "LAN Auto-Discovery" : "局域网自动发现";
     }
   };
 
@@ -67,11 +94,25 @@ export function PetRobotX5SettingsView(props: {
     return `[stage=${failure.stage}${failure.code === undefined ? "" : ` code=${failure.code}`}] ${failure.reason}`;
   };
 
-  const handleSave = () => {
+  const toggleCapability = (key: keyof DeepanoBotCapabilitiesConfig, checked: boolean) => {
+    void props.ctx.sendCommand({
+      type: "update_capabilities",
+      patch: { [key]: checked },
+    });
+  };
+
+  const setSpeedPreset = (preset: DeepanoBotSpeedPreset) => {
+    void props.ctx.sendCommand({
+      type: "update_config",
+      speedPreset: preset,
+    });
+  };
+
+  const handleSaveManual = () => {
     const cleanHost = hostValue().trim();
     const parsedPort = Number.parseInt(portValue().trim(), 10);
     if (!cleanHost) {
-      localError.set(isEn() ? "X5 Host is required" : "请填写 X5 主机 IP 地址");
+      localError.set(isEn() ? "Host IP is required" : "请填写机器人主机 IP 地址");
       return;
     }
     if (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
@@ -85,6 +126,7 @@ export function PetRobotX5SettingsView(props: {
         type: "update_config",
         x5Host: cleanHost,
         x5Port: parsedPort,
+        autoConnect: false,
         ...(token ? { apiToken: token } : {}),
       })
       .then((res) => {
@@ -92,17 +134,49 @@ export function PetRobotX5SettingsView(props: {
           hostDraft.set(null);
           portDraft.set(null);
           tokenDraft.set("");
-          props.ctx.notify(isEn() ? "X5 settings saved" : "X5 连接配置已保存");
+          props.ctx.notify(isEn() ? "Manual address saved" : "手动地址已保存并连接");
+        }
+      });
+  };
+
+  const handleEnrollPerson = () => {
+    const clean = enrollNameDraft().trim();
+    if (!clean) {
+      localError.set(isEn() ? "Please enter a name first" : "请先填写要建档的成员称呼");
+      return;
+    }
+    localError.set("");
+    void props.ctx
+      .sendCommand({
+        type: "enroll_person",
+        displayName: clean,
+      })
+      .then((res) => {
+        if (res && !props.ctx.uiError()) {
+          enrollNameDraft.set("");
+          props.ctx.notify(isEn() ? `Enrollment requested for ${clean}` : `已发起「${clean}」建档采集`);
         }
       });
   };
 
   const robotState = () => state()?.robotState ?? null;
-  const places = () => state()?.capabilities?.world_knowledge?.places ?? [];
-  const persons = () => state()?.capabilities?.world_knowledge?.persons ?? [];
+  const capabilities = () => state()?.capabilities ?? null;
+  const places = () => capabilities()?.world_knowledge?.places ?? [];
+  const persons = () => capabilities()?.world_knowledge?.persons ?? [];
+
+  const speedReadout = () => {
+    const scale = SPEED_PRESET_SCALES[speedPreset()] ?? 0.7;
+    const baseLin = capabilities()?.limits?.linear_mps ?? 0.5;
+    const hwMaxLin = capabilities()?.chassis_limits?.max_linear_mps ?? 1.0;
+    const effLin = (baseLin * scale).toFixed(2);
+    return isEn()
+      ? `Effective cap ${effLin} m/s (Companion max ${baseLin.toFixed(2)} m/s · Chassis max ${hwMaxLin.toFixed(1)} m/s)`
+      : `当前有效上限 ${effLin} m/s（伴侣上限 ${baseLin.toFixed(2)} m/s · 底盘物理上限 ${hwMaxLin.toFixed(1)} m/s）`;
+  };
 
   return (
     <View class={wide() ? "flex-1 min-h-0 flex-row gap-3.5" : "flex-1 min-h-0 gap-3"}>
+      {/* 左侧 / 上半区：配置与管理（自动连接、速度档位、高级手动覆盖、人员/地图管理） */}
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
           <If when={Boolean(diagnosticText())}>
@@ -117,7 +191,7 @@ export function PetRobotX5SettingsView(props: {
           </If>
 
           <Text class="text-foreground text-sm font-bold" role="header">
-            {isEn() ? "PetRobot X5 Connection" : "PetRobot X5 连接配置"}
+            {isEn() ? "DeepanoBot Auto-Connection" : "DeepanoBot 自动连接"}
           </Text>
 
           <View class="flex-row items-center gap-2.5">
@@ -131,73 +205,44 @@ export function PetRobotX5SettingsView(props: {
               <View class="flex-row items-center gap-1.5">
                 <View class={statusDotClass()} />
                 <Text testID="petrobot-x5-connection-state" class="text-muted-foreground text-xs font-medium">
-                  {statusLabel()}
+                  {`${statusLabel()} · ${sourceLabel()}`}
                 </Text>
               </View>
             </View>
           </View>
 
-          <TextField
-            testID="petrobot-x5-host"
-            compact
-            mono
-            label={isEn() ? "X5 Host (IP)" : "X5 主机地址"}
-            value={hostValue()}
-            onChange={(val) => {
-              hostDraft.set(val);
-              if (localError()) localError.set("");
-            }}
-            placeholder={DEFAULT_X5_HOST}
-          />
-
-          <TextField
-            testID="petrobot-x5-port"
-            compact
-            mono
-            label={isEn() ? "EBC-v1 Port" : "EBC-v1 端口"}
-            value={portValue()}
-            onChange={(val) => {
-              portDraft.set(val);
-              if (localError()) localError.set("");
-            }}
-            placeholder={String(DEFAULT_X5_PORT)}
-          />
-
-          <TextField
-            testID="petrobot-x5-token"
-            compact
-            mono
-            label={
-              isEn()
-                ? `API Token (optional${state()?.config?.hasApiToken ? ", configured" : ""})`
-                : `API Token（可选${state()?.config?.hasApiToken ? "，已配置" : ""}）`
-            }
-            value={tokenDraft()}
-            onChange={(val) => tokenDraft.set(val)}
-            placeholder={isEn() ? "Leave blank to keep existing" : "留空保持现有凭据"}
-          />
-
           <SwitchRow
-            testID="petrobot-x5-face-tracking"
-            label={isEn() ? "Front-Camera Face Micro-Turn (±8° deadband)" : "前置人脸微转（±8° 死区 / 400ms 冷却）"}
-            checked={Boolean(state()?.config?.enableFaceTracking ?? true)}
+            testID="deepanobot-auto-connect"
+            label={isEn() ? "Auto-sync Base / LAN Discovery" : "自动跟随底座 / 局域网自动发现（免手输）"}
+            checked={Boolean(state()?.config?.autoConnect ?? true)}
             disabled={busy() || !enabled()}
             onChange={(checked) => {
               void props.ctx.sendCommand({
                 type: "update_config",
-                enableFaceTracking: checked,
+                autoConnect: checked,
               });
             }}
           />
 
           <View class="flex-row flex-wrap items-center gap-2">
             <ActionButton
-              testID="petrobot-x5-save-btn"
+              testID="deepanobot-auto-discover-btn"
               compact
               kind="primary"
-              label={isEn() ? "Save & Connect" : "保存并连接"}
-              disabled={busy() || !enabled()}
-              onPress={handleSave}
+              label={
+                scanning()
+                  ? isEn()
+                    ? "Scanning..."
+                    : "扫描中..."
+                  : isEn()
+                    ? "Auto Scan & Connect"
+                    : "自动扫描连接"
+              }
+              disabled={busy() || scanning() || !enabled()}
+              onPress={() => {
+                localError.set("");
+                void props.ctx.sendCommand({ type: "auto_discover" });
+              }}
             />
             <ActionButton
               testID="petrobot-x5-reconnect-btn"
@@ -219,13 +264,251 @@ export function PetRobotX5SettingsView(props: {
               }}
             />
           </View>
+
+          <If when={discovered().length > 0}>
+            <View class="rounded-xl bg-muted p-2.5 gap-2">
+              <Text class="text-foreground text-xs font-semibold">
+                {isEn() ? "Discovered Robots" : "局域网已发现设备（点击切换）"}
+              </Text>
+              <Each of={discovered()} key={(r: DeepanoBotDiscoveredRobot) => `${r.host}:${r.port}`}>
+                {(robot: () => DeepanoBotDiscoveredRobot) => (
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-muted-foreground text-xs font-mono flex-1" style={{ numberOfLines: 1 }}>
+                      {`${robot().name} (${robot().host}:${robot().port})`}
+                    </Text>
+                    <ActionButton
+                      compact
+                      label={isEn() ? "Use" : "连接"}
+                      disabled={busy() || !enabled()}
+                      onPress={() => {
+                        const target = robot();
+                        void props.ctx.sendCommand({
+                          type: "select_robot",
+                          host: target.host,
+                          port: target.port,
+                        });
+                      }}
+                    />
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          {/* 速度档位设定（人固定，AI 不可超速） */}
+          <View class="rounded-xl bg-muted p-3 gap-2">
+            <Text class="text-foreground text-xs font-bold">
+              {isEn() ? "Fixed Speed Preset (Human-Locked)" : "运动速度档位（由人固定，AI 不可越权超速）"}
+            </Text>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <ActionButton
+                testID="deepanobot-speed-slow"
+                compact
+                kind={speedPreset() === "slow" ? "primary" : "quiet"}
+                label={isEn() ? "Slow (40%)" : "慢速 40%"}
+                disabled={busy() || !enabled()}
+                onPress={() => setSpeedPreset("slow")}
+              />
+              <ActionButton
+                testID="deepanobot-speed-standard"
+                compact
+                kind={speedPreset() === "standard" ? "primary" : "quiet"}
+                label={isEn() ? "Standard (70%)" : "标准 70%"}
+                disabled={busy() || !enabled()}
+                onPress={() => setSpeedPreset("standard")}
+              />
+              <ActionButton
+                testID="deepanobot-speed-high"
+                compact
+                kind={speedPreset() === "high" ? "primary" : "quiet"}
+                label={isEn() ? "High (100%)" : "高速 100%"}
+                disabled={busy() || !enabled()}
+                onPress={() => setSpeedPreset("high")}
+              />
+            </View>
+            <Text class="text-muted-foreground text-xs font-mono">{speedReadout()}</Text>
+          </View>
+
+          {/* 高级手动覆盖（默认折叠，免去日常手输地址） */}
+          <View class="gap-2">
+            <ActionButton
+              testID="deepanobot-toggle-manual"
+              compact
+              label={
+                showManualOverride()
+                  ? isEn()
+                    ? "Hide Advanced Manual Address"
+                    : "收起高级手动地址设置"
+                  : isEn()
+                    ? "Advanced: Manual Address / Token"
+                    : "高级：手动覆盖地址 / Token（可选）"
+              }
+              onPress={() => showManualOverride.set(!showManualOverride())}
+            />
+            <If when={showManualOverride()}>
+              <View class="rounded-xl border border-border bg-muted p-3 gap-2.5">
+                <TextField
+                  testID="petrobot-x5-host"
+                  compact
+                  mono
+                  label={isEn() ? "Robot Host (IP)" : "手动主机地址"}
+                  value={hostValue()}
+                  onChange={(val) => {
+                    hostDraft.set(val);
+                    if (localError()) localError.set("");
+                  }}
+                  placeholder={DEFAULT_X5_HOST}
+                />
+                <TextField
+                  testID="petrobot-x5-port"
+                  compact
+                  mono
+                  label={isEn() ? "EBC-v1 Port" : "EBC-v1 端口"}
+                  value={portValue()}
+                  onChange={(val) => {
+                    portDraft.set(val);
+                    if (localError()) localError.set("");
+                  }}
+                  placeholder={String(DEFAULT_X5_PORT)}
+                />
+                <TextField
+                  testID="petrobot-x5-token"
+                  compact
+                  mono
+                  label={
+                    isEn()
+                      ? `API Token (optional${state()?.config?.hasApiToken ? ", configured" : ""})`
+                      : `API Token（可选${state()?.config?.hasApiToken ? "，已配置" : ""}）`
+                  }
+                  value={tokenDraft()}
+                  onChange={(val) => tokenDraft.set(val)}
+                  placeholder={isEn() ? "Leave blank to keep existing" : "留空保持现有凭据"}
+                />
+                <ActionButton
+                  testID="petrobot-x5-save-btn"
+                  compact
+                  kind="primary"
+                  label={isEn() ? "Save Manual Address" : "保存并连接"}
+                  disabled={busy() || !enabled()}
+                  onPress={handleSaveManual}
+                />
+              </View>
+            </If>
+          </View>
         </Scroll>
       </View>
 
+      {/* 右侧 / 下半区：连接后能力勾选 + 实时状态与人员/地图概览 */}
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
           <Text class="text-foreground text-sm font-bold" role="header">
-            {isEn() ? "Live Robot Telemetry" : "底盘实时状态"}
+            {isEn() ? "Enabled MCP & Companion Capabilities" : "已启用能力勾选（连接后按需开放给 AI）"}
+          </Text>
+
+          <If when={!isConnected()}>
+            <Text class="text-muted-foreground text-xs">
+              {isEn()
+                ? "Connect to DeepanoBot first (auto-sync or scan). Toggles below take effect immediately once connected."
+                : "连接 DeepanoBot 后以下开关实时生效；未勾选的 MCP 能力不会暴露给语音和任务 Agent。"}
+            </Text>
+          </If>
+
+          {/* 基础安全与只读感知 */}
+          <View class="rounded-xl bg-muted p-3 gap-1.5">
+            <Text class="text-foreground text-xs font-bold">
+              {isEn() ? "0. Core Safety & Telemetry" : "0. 基础安全与只读感知"}
+            </Text>
+            <SwitchRow
+              testID="deepanobot-cap-query-state"
+              variant="flat"
+              label={isEn() ? "Query Robot State & Knowledge" : "查询实时状态 / 电量 / 已知地点与成员"}
+              checked={capsConfig().queryState}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("queryState", checked)}
+            />
+            <SwitchRow
+              testID="deepanobot-cap-safety-stop"
+              variant="flat"
+              showDivider={false}
+              label={isEn() ? "Emergency Stop & Local Stop Bailout" : "紧急停车（ESTOP）与语音本地喊停直通"}
+              checked={capsConfig().safetyStop}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("safetyStop", checked)}
+            />
+          </View>
+
+          {/* 直接底盘动作 & 联动 */}
+          <View class="rounded-xl bg-muted p-3 gap-1.5">
+            <Text class="text-foreground text-xs font-bold">
+              {isEn() ? "1. Direct Chassis & Somatic" : "1. 直接底盘动作与体感联动"}
+            </Text>
+            <SwitchRow
+              testID="deepanobot-cap-direct-express"
+              variant="flat"
+              label={isEn() ? "Bounded Express Micro-Motions" : "伴侣微动作表达（扭一扭/凑近/转向，受防撞保护）"}
+              checked={capsConfig().directExpress}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("directExpress", checked)}
+            />
+            <SwitchRow
+              testID="petrobot-x5-face-tracking"
+              variant="flat"
+              label={isEn() ? "Front-Camera Face Micro-Turn" : "前置摄像头人脸微转（默认开）"}
+              checked={Boolean(state()?.config?.enableFaceTracking ?? true)}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => {
+                void props.ctx.sendCommand({
+                  type: "update_config",
+                  enableFaceTracking: checked,
+                });
+              }}
+            />
+            <SwitchRow
+              testID="deepanobot-cap-somatic-events"
+              variant="flat"
+              showDivider={false}
+              label={isEn() ? "Somatic Expression & Voice Alerts" : "体感事件反馈（抱起/撞障/低电自动表情提醒）"}
+              checked={capsConfig().somaticEvents}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("somaticEvents", checked)}
+            />
+          </View>
+
+          {/* 切换模式 / 基于地图（只读底图） / 室外无图巡游 */}
+          <View class="rounded-xl bg-muted p-3 gap-1.5">
+            <Text class="text-foreground text-xs font-bold">
+              {isEn() ? "2. Mode, Map & Mapless Autonomy" : "2. 切模式 / 有图导航 / 无图巡游（按需勾选）"}
+            </Text>
+            <SwitchRow
+              testID="deepanobot-cap-mode-switch"
+              variant="flat"
+              label={isEn() ? "Safe Mode Switch (interact / idle)" : "切换模式类：安全切态（伴侣待命 / 静默休眠）"}
+              checked={capsConfig().modeSwitch}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("modeSwitch", checked)}
+            />
+            <SwitchRow
+              testID="deepanobot-cap-map-nav"
+              variant="flat"
+              label={isEn() ? "Map-Based Navigation (read-only map)" : "基于地图类（底图只读）：导航至已知地点"}
+              checked={capsConfig().mapNav}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("mapNav", checked)}
+            />
+            <SwitchRow
+              testID="deepanobot-cap-mapless-follow"
+              variant="flat"
+              showDivider={false}
+              label={isEn() ? "Outdoor / Mapless Person Follow" : "室外 / 无图巡游类：无图跟人走"}
+              checked={capsConfig().maplessFollow}
+              disabled={busy() || !enabled()}
+              onChange={(checked) => toggleCapability("maplessFollow", checked)}
+            />
+          </View>
+
+          {/* 底盘实时状态与人员/地图概览 */}
+          <Text class="text-foreground text-sm font-bold" role="header">
+            {isEn() ? "Live Status, Places & Persons" : "底盘实时状态 · 地图与人员概览"}
           </Text>
 
           <View class="rounded-xl bg-muted p-3 gap-1">
@@ -243,26 +526,46 @@ export function PetRobotX5SettingsView(props: {
 
           <View class="rounded-xl bg-muted p-3 gap-1">
             <Text class="text-foreground text-xs font-semibold">
-              {isEn() ? "Known Places" : "已知房间列表"}
+              {isEn() ? "Known Map Places (Phase 2: Add/Delete/Map Write)" : "已知地图地点（Phase 2 扩展设定/删除地点与建图管理）"}
             </Text>
             <Text class="text-muted-foreground text-xs">
-              {places().length > 0 ? places().join(", ") : isEn() ? "None" : "暂无"}
+              {places().length > 0 ? places().join("、") : isEn() ? "None" : "暂无已标注地点"}
             </Text>
           </View>
 
-          <View class="rounded-xl bg-muted p-3 gap-1">
+          <View class="rounded-xl bg-muted p-3 gap-2">
             <Text class="text-foreground text-xs font-semibold">
-              {isEn() ? "Enrolled Persons" : "已建档家庭成员"}
+              {isEn() ? "Person Profiles (Manual Enrollment)" : "人员配置（手动建档，避免聊天误触发）"}
             </Text>
             <Text class="text-muted-foreground text-xs">
               {persons().length > 0
                 ? persons()
                     .map((p) => (p.name ? `${p.name} (${p.id})` : p.id))
-                    .join(", ")
+                    .join("、")
                 : isEn()
                   ? "None"
-                  : "暂无"}
+                  : "暂无已建档成员"}
             </Text>
+            <If when={isConnected()}>
+              <View class="flex-row items-center gap-2">
+                <View class="flex-1 min-w-0">
+                  <TextField
+                    testID="deepanobot-enroll-name"
+                    compact
+                    value={enrollNameDraft()}
+                    onChange={(val) => enrollNameDraft.set(val)}
+                    placeholder={isEn() ? "Person name (stand in front)" : "输入成员称呼（请站在车前）"}
+                  />
+                </View>
+                <ActionButton
+                  testID="deepanobot-enroll-btn"
+                  compact
+                  label={isEn() ? "Enroll" : "开始建档"}
+                  disabled={busy() || !enabled()}
+                  onPress={handleEnrollPerson}
+                />
+              </View>
+            </If>
           </View>
         </Scroll>
       </View>

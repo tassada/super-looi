@@ -1,6 +1,55 @@
 export const DEFAULT_X5_HOST = "192.168.43.100";
 export const DEFAULT_X5_PORT = 18095;
+export const DEFAULT_AUTO_CONNECT = true;
 export const DEFAULT_ENABLE_FACE_TRACKING = true;
+export const DEFAULT_SPEED_PRESET: DeepanoBotSpeedPreset = "standard";
+
+export type DeepanoBotSpeedPreset = "slow" | "standard" | "high";
+
+export const SPEED_PRESET_SCALES: Record<DeepanoBotSpeedPreset, number> = {
+  slow: 0.4,
+  standard: 0.7,
+  high: 1.0,
+};
+
+export type DeepanoBotConnectionSource = "body_sync" | "auto_scan" | "manual";
+
+export interface DeepanoBotCapabilitiesConfig {
+  /** 基础只读感知：查询状态 / 电量 / 已知地点与人员 */
+  readonly queryState: boolean;
+  /** 安全底线：紧急停车 (ESTOP) + 语音本地喊停直通拦截 */
+  readonly safetyStop: boolean;
+  /** 直接底盘动作类：受安全护盾保护的伴侣微动作表达 */
+  readonly directExpress: boolean;
+  /** 切换模式类：安全运行态切换（interact / idle） */
+  readonly modeSwitch: boolean;
+  /** 基于地图类（底图只读）：导航至已标注语义地点 */
+  readonly mapNav: boolean;
+  /** 室外 / 无图巡游类：无图跟人走 */
+  readonly maplessFollow: boolean;
+  /** 体感事件联动：抱起/障碍/低电自动表情与主动提醒 */
+  readonly somaticEvents: boolean;
+}
+
+export const DEFAULT_ENABLED_CAPABILITIES: DeepanoBotCapabilitiesConfig = {
+  queryState: true,
+  safetyStop: true,
+  directExpress: true,
+  modeSwitch: false,
+  mapNav: false,
+  maplessFollow: false,
+  somaticEvents: true,
+};
+
+export interface DeepanoBotDiscoveredRobot {
+  readonly host: string;
+  readonly port: number;
+  readonly name: string;
+  readonly robotId?: string;
+  readonly activeMode?: string;
+  readonly batteryPct?: number;
+  readonly authRequired?: boolean;
+}
 
 export type PetRobotX5ConnectionState =
   | "disconnected"
@@ -71,6 +120,12 @@ export interface EbcCapabilities {
   readonly gimbal_dof?: number;
   readonly mount_yaw_offset_rad?: number;
   readonly roof_payload_height_m?: number;
+  readonly chassis_limits?: {
+    readonly max_linear_mps?: number;
+    readonly max_lateral_mps?: number;
+    readonly max_angular_rads?: number;
+    readonly auto_max_linear_mps?: number;
+  };
   readonly limits?: {
     readonly linear_mps?: number;
     readonly reverse_mps?: number;
@@ -122,7 +177,10 @@ export interface PetRobotX5Config {
   readonly x5Host: string;
   readonly x5Port: number;
   readonly hasApiToken: boolean;
+  readonly autoConnect: boolean;
+  readonly speedPreset: DeepanoBotSpeedPreset;
   readonly enableFaceTracking: boolean;
+  readonly enabledCapabilities: DeepanoBotCapabilitiesConfig;
 }
 
 export interface PetRobotX5EventLogEntry {
@@ -135,6 +193,9 @@ export interface PetRobotX5EventLogEntry {
 export interface PetRobotX5State {
   readonly config: PetRobotX5Config;
   readonly connectionState: PetRobotX5ConnectionState;
+  readonly connectionSource: DeepanoBotConnectionSource;
+  readonly scanning: boolean;
+  readonly discoveredRobots: readonly DeepanoBotDiscoveredRobot[];
   readonly capabilities: EbcCapabilities | null;
   readonly robotState: EbcState | null;
   readonly lastEvent: PetRobotX5EventLogEntry | null;
@@ -148,7 +209,23 @@ export type PetRobotX5Command =
       readonly x5Host?: string;
       readonly x5Port?: number;
       readonly apiToken?: string;
+      readonly autoConnect?: boolean;
+      readonly speedPreset?: DeepanoBotSpeedPreset;
       readonly enableFaceTracking?: boolean;
+    }
+  | {
+      readonly type: "update_capabilities";
+      readonly patch: Partial<DeepanoBotCapabilitiesConfig>;
+    }
+  | { readonly type: "auto_discover" }
+  | {
+      readonly type: "select_robot";
+      readonly host: string;
+      readonly port: number;
+    }
+  | {
+      readonly type: "enroll_person";
+      readonly displayName: string;
     }
   | { readonly type: "reconnect" }
   | { readonly type: "refresh_state" }

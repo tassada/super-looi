@@ -4,6 +4,7 @@ import type {
   DeviceCameraFacesFrame,
   FaceLease,
   PluginAiCapability,
+  PluginBodyCapability,
   PluginContext,
   PluginFaceCapability,
   PluginNetworkCapability,
@@ -134,6 +135,7 @@ interface TestHarness {
 function createHarness(options?: {
   initialState?: EbcState;
   initialCapabilities?: EbcCapabilities;
+  body?: Partial<PluginBodyCapability>;
 }): TestHarness {
   const def = petrobotX5Definition();
   const storage = createMemoryStorage();
@@ -299,6 +301,7 @@ function createHarness(options?: {
     markFailed: () => {},
     publish: () => {},
     face,
+    ...(options?.body ? { body: options.body as PluginBodyCapability } : {}),
     vision,
     secrets,
     network,
@@ -447,44 +450,72 @@ test("petrobot-x5 connects to EBC-v1 WS, fetches capabilities & state, auto-reco
   await h.plugin.stop();
 });
 
-test("petrobot-x5 registers all 7 safe semantic taskTools/voiceTools and strictly forbids raw drive exposure", async () => {
+test("DeepanoBot registers safe default tools, dynamically updates on capability toggles, and strictly forbids raw drive/explore exposure", async () => {
   const h = createHarness();
   await h.plugin.start();
   await flushMicrotasks();
 
-  const expectedNames = [
+  // Manifest renamed to DeepanoBot and face tracking defaults to ON.
+  assert.equal(h.ctx.manifest.name["zh-CN"], "DeepanoBot");
+  assert.equal(h.ctx.manifest.name["en-US"], "DeepanoBot");
+  assert.equal(h.getState().config.enableFaceTracking, true);
+  assert.equal(h.getState().config.autoConnect, true);
+
+  // Safe default enabled tools only (modeSwitch/mapNav/maplessFollow default OFF, enroll_person is manual UI only).
+  const defaultNames = ["petrobot_express", "petrobot_estop", "petrobot_get_state"];
+  assert.deepEqual(
+    h.getTaskTools().map((t) => t.name),
+    defaultNames,
+  );
+  assert.deepEqual(
+    h.getVoiceTools().map((t) => t.name),
+    defaultNames,
+  );
+
+  // User ticks on modeSwitch, mapNav, and maplessFollow after connecting -> tools immediately appear.
+  await h.plugin.handleCommand({
+    type: "update_capabilities",
+    patch: { modeSwitch: true, mapNav: true, maplessFollow: true },
+  });
+
+  const expandedNames = [
     "petrobot_goto_place",
     "petrobot_follow_person",
-    "petrobot_enroll_person",
     "petrobot_set_activity",
     "petrobot_express",
     "petrobot_estop",
     "petrobot_get_state",
   ];
-
   const taskTools = h.getTaskTools();
   const voiceTools = h.getVoiceTools();
   assert.deepEqual(
     taskTools.map((t) => t.name),
-    expectedNames,
+    expandedNames,
   );
   assert.deepEqual(
     voiceTools.map((t) => t.name),
-    expectedNames,
+    expandedNames,
   );
 
   // Raw drive tool must NEVER be exposed to LLM.
   assert.equal(taskTools.some((t) => /drive/i.test(t.name)), false);
   assert.equal(voiceTools.some((t) => /drive/i.test(t.name)), false);
 
-  // Express tool must reject non-whitelisted op="drive".
+  // Express tool must reject non-whitelisted op="drive" and gimbal_look when has_head_gimbal=false.
   const expressVoice = voiceTools.find((t) => t.name === "petrobot_express")!;
-  const rejected = (await expressVoice.execute(
+  const rejectedDrive = (await expressVoice.execute(
     { op: "drive" },
     { sessionId: "s1", signal: new AbortController().signal },
   )) as Record<string, unknown>;
-  assert.equal(rejected.accepted, false);
-  assert.equal(rejected.reason_code, "UNSUPPORTED_EXPRESS_OP");
+  assert.equal(rejectedDrive.accepted, false);
+  assert.equal(rejectedDrive.reason_code, "UNSUPPORTED_EXPRESS_OP");
+
+  const rejectedGimbal = (await expressVoice.execute(
+    { op: "gimbal_look", pitch_deg: 45 },
+    { sessionId: "s1", signal: new AbortController().signal },
+  )) as Record<string, unknown>;
+  assert.equal(rejectedGimbal.accepted, false);
+  assert.equal(rejectedGimbal.reason_code, "UNSUPPORTED_EXPRESS_OP");
 
   // Execute semantic tools and verify REST payloads.
   const gotoTool = taskTools.find((t) => t.name === "petrobot_goto_place")!;
@@ -505,8 +536,8 @@ test("petrobot-x5 registers all 7 safe semantic taskTools/voiceTools and strictl
     ),
   );
 
-  const enrollTool = taskTools.find((t) => t.name === "petrobot_enroll_person")!;
-  await enrollTool.execute("c3", { display_name: "爸爸", samples: 4 });
+  // Manual person enrollment command from Settings UI works without exposing voice enroll tool.
+  await h.plugin.handleCommand({ type: "enroll_person", displayName: "爸爸" });
   assert.ok(
     h.httpCalls.some(
       (c) =>
@@ -516,17 +547,23 @@ test("petrobot-x5 registers all 7 safe semantic taskTools/voiceTools and strictl
     ),
   );
 
+  // Safe activity switcher allows idle/interact and rejects high-risk explore/roam from voice LLM.
   const actTool = taskTools.find((t) => t.name === "petrobot_set_activity")!;
-  await actTool.execute("c4", { activity: "roam" });
+  const exploreRes = await actTool.execute("c4a", { activity: "explore" });
+  assert.equal((exploreRes as any).details.accepted, false);
+  assert.equal((exploreRes as any).details.reason_code, "INVALID_ACTIVITY");
+
+  await actTool.execute("c4b", { activity: "idle" });
   assert.ok(
     h.httpCalls.some(
       (c) =>
         c.url.endsWith("/api/ebc/v1/intent") &&
         (c.body as any)?.intent === "set_activity" &&
-        (c.body as any)?.activity === "roam",
+        (c.body as any)?.activity === "idle",
     ),
   );
 
+  // Human-fixed speed preset scales express micro-motions (standard=0.7, slow=0.4).
   const expressTool = taskTools.find((t) => t.name === "petrobot_express")!;
   await expressTool.execute("c5", { op: "wiggle", intensity: 0.7, ttl_ms: 900 });
   assert.ok(
@@ -534,7 +571,15 @@ test("petrobot-x5 registers all 7 safe semantic taskTools/voiceTools and strictl
       (c) =>
         c.url.endsWith("/api/ebc/v1/express") &&
         (c.body as any)?.op === "wiggle" &&
-        (c.body as any)?.ttl_ms === 900,
+        (c.body as any)?.ttl_ms === 900 &&
+        (c.body as any)?.speed_scale === 0.7,
+    ),
+  );
+  await h.plugin.handleCommand({ type: "update_config", speedPreset: "slow" });
+  await h.getTaskTools().find((t) => t.name === "petrobot_express")!.execute("c5b", { op: "wiggle" });
+  assert.ok(
+    h.httpCalls.some(
+      (c) => c.url.endsWith("/api/ebc/v1/express") && (c.body as any)?.speed_scale === 0.4,
     ),
   );
 
@@ -547,6 +592,51 @@ test("petrobot-x5 registers all 7 safe semantic taskTools/voiceTools and strictl
   const stateRes = await stateTool.execute("c7", {});
   assert.equal((stateRes as any).details.ok, true);
   assert.deepEqual((stateRes as any).details.places, ["客厅", "卧室", "厨房"]);
+
+  // Unchecking mapNav immediately unregisters petrobot_goto_place.
+  await h.plugin.handleCommand({ type: "update_capabilities", patch: { mapNav: false } });
+  assert.equal(
+    h.getVoiceTools().some((t) => t.name === "petrobot_goto_place"),
+    false,
+  );
+
+  await h.plugin.stop();
+});
+
+test("DeepanoBot auto-connects from BodyRuntime x5Endpoint and LAN auto_discover without manual IP entry", async () => {
+  let bodyListener: ((status: any) => void) | null = null;
+  let currentEp: { host: string; port: number; mode: string; connected: boolean } | null = null;
+
+  const h = createHarness({
+    body: {
+      x5Endpoint: () => currentEp,
+      discoverX5: async () => [
+        { host: "192.168.3.44", port: 18095, name: "X5-1", activeMode: "COMPANION_INTERACT", batteryPct: 81 },
+      ],
+      subscribeStatus: (listener) => {
+        bodyListener = listener;
+        return () => {
+          bodyListener = null;
+        };
+      },
+    },
+  });
+
+  await h.plugin.start();
+  await flushMicrotasks(10);
+
+  // Auto-discovered 192.168.3.44 on startup without any manual IP/port input.
+  assert.equal(h.getState().config.x5Host, "192.168.3.44");
+  assert.equal(h.getState().config.x5Port, 18095);
+  assert.equal(h.getState().connectionSource, "auto_scan");
+  assert.equal(h.getState().discoveredRobots.length, 1);
+
+  // When BodyRuntime connects to another X5 (e.g. X5-3), DeepanoBot automatically syncs to it.
+  currentEp = { host: "192.168.3.88", port: 18095, mode: "x5_ws", connected: true };
+  bodyListener?.({ mode: "x5_ws", connected: true });
+  await flushMicrotasks(8);
+  assert.equal(h.getState().config.x5Host, "192.168.3.88");
+  assert.equal(h.getState().connectionSource, "body_sync");
 
   await h.plugin.stop();
 });
@@ -657,6 +747,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((15 * Math.PI) / 180).toFixed(4)),
+    speed_scale: 0.7,
   });
 
   // 3. Within 400ms cooldown (+200ms): updates gaze ONLY, NO wheel turn.
@@ -673,6 +764,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((-18 * Math.PI) / 180).toFixed(4)),
+    speed_scale: 0.7,
   });
 
   // 5. Blocked when guard_state != NORMAL (HOLD) or active_mode != COMPANION_INTERACT (NAV_LOCALIZE).

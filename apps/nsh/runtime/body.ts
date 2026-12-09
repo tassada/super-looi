@@ -1405,6 +1405,76 @@ export class BodyRuntime {
     };
   }
 
+  public getX5Endpoint(): {
+    readonly host: string;
+    readonly port: number;
+    readonly token?: string;
+    readonly mode: BodyConnectionMode;
+    readonly connected: boolean;
+  } | null {
+    const rawHost = (this.config.x5Host ?? "").trim();
+    const port = this.resolveX5Port();
+    const isX5Mode = this.config.mode === "x5_ws";
+    const connected = isX5Mode && this.status().connected;
+    if (!isX5Mode && (!rawHost || rawHost === X5_DEFAULT_HOST)) {
+      return null;
+    }
+    const host = rawHost || X5_DEFAULT_HOST;
+    const token = (this.config.x5Token ?? "").trim();
+    return {
+      host,
+      port,
+      ...(token ? { token } : {}),
+      mode: this.config.mode,
+      connected,
+    };
+  }
+
+  public async discoverX5Endpoints(timeoutMs = 5000): Promise<
+    readonly {
+      readonly host: string;
+      readonly port: number;
+      readonly name: string;
+      readonly robotId?: string;
+      readonly activeMode?: string;
+      readonly batteryPct?: number;
+      readonly authRequired?: boolean;
+    }[]
+  > {
+    const candidates = await this.scanX5Candidates(timeoutMs);
+    const out: Array<{
+      readonly host: string;
+      readonly port: number;
+      readonly name: string;
+      readonly robotId?: string;
+      readonly activeMode?: string;
+      readonly batteryPct?: number;
+      readonly authRequired?: boolean;
+    }> = [];
+    for (const candidate of candidates) {
+      const meta = this.discoveredX5.get(candidate.id);
+      const parsed = candidate.id.match(/^x5-ws:\/\/([^:/]+):(\d+)$/i);
+      const host = meta?.host?.trim() || parsed?.[1] || "";
+      const port =
+        typeof meta?.port === "number" && Number.isInteger(meta.port) && meta.port > 0
+          ? meta.port
+          : parsed?.[2]
+            ? Number.parseInt(parsed[2], 10)
+            : this.resolveX5Port();
+      if (!host) continue;
+      out.push({
+        host,
+        port,
+        name: (meta?.display_name || candidate.name || `DeepanoBot (${host})`).trim(),
+        ...(meta?.robot_id ? { robotId: meta.robot_id } : {}),
+        ...(meta?.active_mode ? { activeMode: meta.active_mode } : {}),
+        ...(typeof meta?.battery_pct === "number" ? { batteryPct: meta.battery_pct } : {}),
+        ...(typeof meta?.auth_required === "boolean" ? { authRequired: meta.auth_required } : {}),
+      });
+    }
+    return out;
+  }
+
   private notifyStatusListeners(): void {
     if (this.closed || this.statusListeners.size === 0) return;
     const snap = this.status();

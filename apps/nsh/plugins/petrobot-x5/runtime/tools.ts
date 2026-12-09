@@ -1,38 +1,40 @@
-import { bool, int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type {
   PluginTaskTool,
   PluginVoiceTool,
 } from "../../../runtime/plugins/contracts.js";
-import type {
-  EbcActivity,
-  EbcCapabilities,
-  EbcExpressOp,
-  EbcState,
+import {
+  DEFAULT_ENABLED_CAPABILITIES,
+  type DeepanoBotCapabilitiesConfig,
+  type EbcActivity,
+  type EbcCapabilities,
+  type EbcExpressOp,
+  type EbcState,
 } from "../contracts.js";
 import type { EbcClient } from "./ebc-client.js";
 
-const ALLOWED_ACTIVITIES: readonly EbcActivity[] = [
-  "interact",
-  "explore",
-  "explore_reimpl",
-  "explore_exhaustive",
-  "roam",
-  "idle",
-] as const;
+/**
+ * Safe voice/MCP activities only: high-risk map-writing `explore*` modes are
+ * reserved for the human-operated Map Management UI (Phase 2), never voice LLM.
+ */
+const SAFE_VOICE_ACTIVITIES: readonly EbcActivity[] = ["interact", "idle"] as const;
 
-const ALLOWED_EXPRESS_OPS: readonly EbcExpressOp[] = [
+const BASE_EXPRESS_OPS: readonly EbcExpressOp[] = [
   "turn_to_bearing",
   "wiggle",
   "shy_nudge",
   "curious_peek",
-  "gimbal_look",
   "stop",
 ] as const;
+
+const GIMBAL_EXPRESS_OPS: readonly EbcExpressOp[] = [...BASE_EXPRESS_OPS, "gimbal_look"] as const;
 
 export interface PetRobotToolDeps {
   readonly client: EbcClient;
   readonly getCapabilities: () => EbcCapabilities | null;
   readonly getState: () => EbcState | null;
+  readonly getEnabledCapabilities?: () => DeepanoBotCapabilitiesConfig;
+  readonly getSpeedScale?: () => number;
 }
 
 const gotoPlaceParams = obj({
@@ -47,30 +49,32 @@ const followPersonParams = obj({
   person_name: opt(str({ description: "可选家庭成员姓名，按已建档列表自动解析" })),
 });
 
-const enrollPersonParams = obj({
-  display_name: str({ description: "要建档的人物称呼，例如 '妈妈' 或 'Alice'" }),
-  person_id: opt(str({ description: "追加样本时可选填已有 person_id" })),
-  append: opt(bool({ description: "是否向已有档案追加外观样本" })),
-  samples: opt(int({ minimum: 1, maximum: 6, description: "采集样本帧数（1-6，默认 3）" })),
-});
-
 const setActivityParams = obj({
-  activity: oneOf(ALLOWED_ACTIVITIES, {
-    description: "切换高层活动模式：interact（伴侣活态待命）、explore（探索建图）、roam（巡游）、idle（静默停机）",
+  activity: oneOf(SAFE_VOICE_ACTIVITIES, {
+    description: "切换安全运行态：interact（伴侣活态待命）或 idle（绝对静默停机）",
   }),
 });
 
-const expressParams = obj({
-  op: oneOf(ALLOWED_EXPRESS_OPS, {
-    description: "受安全护盾保护的有界表达原语（仅限 turn_to_bearing/wiggle/shy_nudge/curious_peek/gimbal_look/stop，禁止原始速度控制）",
-  }),
-  delta_yaw_rad: opt(num({ description: "相对转向角度（弧度，用于 turn_to_bearing / curious_peek）" })),
-  intensity: opt(num({ minimum: 0.15, maximum: 1.0, description: "动作幅度 0.15~1.0（用于 wiggle）" })),
-  dist_m: opt(num({ minimum: -0.15, maximum: 0.15, description: "微移动距离 -0.15~0.15m（用于 shy_nudge）" })),
-  ttl_ms: opt(int({ minimum: 250, maximum: 1500, description: "动作时长上限 250~1500ms" })),
-  yaw_deg: opt(num({ description: "云台水平角（度，用于 gimbal_look）" })),
-  pitch_deg: opt(num({ description: "云台俯仰角（度，用于 gimbal_look）" })),
-});
+function buildExpressParams(hasHeadGimbal: boolean) {
+  const ops = hasHeadGimbal ? GIMBAL_EXPRESS_OPS : BASE_EXPRESS_OPS;
+  return obj({
+    op: oneOf(ops, {
+      description: hasHeadGimbal
+        ? "受安全护盾保护的有界表达原语（turn_to_bearing/wiggle/shy_nudge/curious_peek/gimbal_look/stop，禁止原始速度控制）"
+        : "受安全护盾保护的有界表达原语（turn_to_bearing/wiggle/shy_nudge/curious_peek/stop，当前底盘无云台，禁止原始速度控制）",
+    }),
+    delta_yaw_rad: opt(num({ description: "相对转向角度（弧度，用于 turn_to_bearing / curious_peek）" })),
+    intensity: opt(num({ minimum: 0.15, maximum: 1.0, description: "动作幅度 0.15~1.0（用于 wiggle）" })),
+    dist_m: opt(num({ minimum: -0.15, maximum: 0.15, description: "微移动距离 -0.15~0.15m（用于 shy_nudge）" })),
+    ttl_ms: opt(int({ minimum: 250, maximum: 1500, description: "动作时长上限 250~1500ms" })),
+    ...(hasHeadGimbal
+      ? {
+          yaw_deg: opt(num({ description: "云台水平角（度，用于 gimbal_look）" })),
+          pitch_deg: opt(num({ description: "云台俯仰角（度，用于 gimbal_look）" })),
+        }
+      : {}),
+  });
+}
 
 const emptyParams = obj({});
 
@@ -123,26 +127,19 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
     return deps.client.sendIntent(payload, signal);
   };
 
-  const execEnrollPerson = async (input: Record<string, unknown>, signal?: AbortSignal) => {
-    const displayName = typeof input.display_name === "string" ? input.display_name.trim() : "";
-    if (!displayName) {
-      return { accepted: false, reason_code: "MISSING_DISPLAY_NAME" };
-    }
-    const payload: Record<string, unknown> = {
-      intent: "enroll_person",
-      display_name: displayName,
-    };
-    if (typeof input.person_id === "string" && input.person_id.trim()) {
-      payload.person_id = input.person_id.trim();
-    }
-    if (typeof input.append === "boolean") payload.append = input.append;
-    if (typeof input.samples === "number") payload.samples = input.samples;
-    return deps.client.sendIntent(payload, signal);
+  const enabled = deps.getEnabledCapabilities?.() ?? DEFAULT_ENABLED_CAPABILITIES;
+  const hasHeadGimbal = Boolean(deps.getCapabilities()?.has_head_gimbal);
+  const allowedExpressOps = hasHeadGimbal ? GIMBAL_EXPRESS_OPS : BASE_EXPRESS_OPS;
+  const expressParams = buildExpressParams(hasHeadGimbal);
+  const resolveSpeedScale = () => {
+    const raw = deps.getSpeedScale?.() ?? 1.0;
+    if (!Number.isFinite(raw)) return 1.0;
+    return Math.max(0.2, Math.min(1.0, raw));
   };
 
   const execSetActivity = async (input: Record<string, unknown>, signal?: AbortSignal) => {
     const activity = String(input.activity ?? "").trim() as EbcActivity;
-    if (!ALLOWED_ACTIVITIES.includes(activity)) {
+    if (!SAFE_VOICE_ACTIVITIES.includes(activity)) {
       return { accepted: false, reason_code: "INVALID_ACTIVITY", activity };
     }
     return deps.client.sendIntent({ intent: "set_activity", activity }, signal);
@@ -150,16 +147,19 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
 
   const execExpress = async (input: Record<string, unknown>, signal?: AbortSignal) => {
     const op = String(input.op ?? "").trim() as EbcExpressOp;
-    if (!ALLOWED_EXPRESS_OPS.includes(op)) {
+    if (!allowedExpressOps.includes(op)) {
       return { accepted: false, reason_code: "UNSUPPORTED_EXPRESS_OP", op };
     }
-    const payload: Record<string, unknown> = { op };
+    const payload: Record<string, unknown> = {
+      op,
+      speed_scale: resolveSpeedScale(),
+    };
     if (typeof input.delta_yaw_rad === "number") payload.delta_yaw_rad = input.delta_yaw_rad;
     if (typeof input.intensity === "number") payload.intensity = input.intensity;
     if (typeof input.dist_m === "number") payload.dist_m = input.dist_m;
     if (typeof input.ttl_ms === "number") payload.ttl_ms = input.ttl_ms;
-    if (typeof input.yaw_deg === "number") payload.yaw_deg = input.yaw_deg;
-    if (typeof input.pitch_deg === "number") payload.pitch_deg = input.pitch_deg;
+    if (hasHeadGimbal && typeof input.yaw_deg === "number") payload.yaw_deg = input.yaw_deg;
+    if (hasHeadGimbal && typeof input.pitch_deg === "number") payload.pitch_deg = input.pitch_deg;
     return deps.client.sendExpress(payload, signal);
   };
 
@@ -189,43 +189,43 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
     }
   };
 
-  const specs = [
+  const allSpecs = [
     {
+      enabled: enabled.mapNav,
       name: "petrobot_goto_place",
       label: "前往指定房间/地点",
-      description: "控制 PetRobot X5 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)。",
+      description: "控制 DeepanoBot 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)（底图只读）。",
       parameters: gotoPlaceParams,
       run: execGotoPlace,
     },
     {
+      enabled: enabled.maplessFollow,
       name: "petrobot_follow_person",
-      label: "跟随家庭成员或最近的人",
-      description: "切换至跟随模式，跟随指定已建档家庭成员（person_id / person_name）或最近的人（nearest）。",
+      label: "无图/室内跟随人",
+      description: "切换至跟随模式，跟随指定已建档家庭成员（person_id / person_name）或最近的人（nearest），支持无图场景。",
       parameters: followPersonParams,
       run: execFollowPerson,
     },
     {
-      name: "petrobot_enroll_person",
-      label: "为面前的人建立 ReID 档案",
-      description: "将当前站在机器人正前方的人录入 ReID 家庭成员档案库。",
-      parameters: enrollPersonParams,
-      run: execEnrollPerson,
-    },
-    {
+      enabled: enabled.modeSwitch,
       name: "petrobot_set_activity",
-      label: "切换机器人活动模式",
-      description: "切换机器人高层业务活动：interact（伴侣活态待命）、explore（自动探索建图）、roam（展厅巡游）或 idle（绝对静默停机）。",
+      label: "切换机器人安全运行态",
+      description: "切换 DeepanoBot 安全运行态：interact（伴侣活态待命）或 idle（绝对静默停机）。",
       parameters: setActivityParams,
       run: execSetActivity,
     },
     {
+      enabled: enabled.directExpress,
       name: "petrobot_express",
       label: "执行有界伴侣微动作",
-      description: "在伴侣待命模式下执行受安全护盾保护的有界表达动作（turn_to_bearing、wiggle、shy_nudge、curious_peek、gimbal_look、stop）。",
+      description: hasHeadGimbal
+        ? "在伴侣待命模式下执行受安全护盾与固定速度档位保护的有界表达动作（turn_to_bearing、wiggle、shy_nudge、curious_peek、gimbal_look、stop）。"
+        : "在伴侣待命模式下执行受安全护盾与固定速度档位保护的有界表达动作（turn_to_bearing、wiggle、shy_nudge、curious_peek、stop）。",
       parameters: expressParams,
       run: execExpress,
     },
     {
+      enabled: enabled.safetyStop,
       name: "petrobot_estop",
       label: "机器人紧急停车（ESTOP）",
       description: "立即触发底盘硬件急停（ESTOP）并终止所有运动。",
@@ -233,13 +233,16 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       run: execEstop,
     },
     {
+      enabled: enabled.queryState,
       name: "petrobot_get_state",
       label: "查询机器人实时状态",
-      description: "查询 PetRobot X5 当前模式、安全守卫态（NORMAL/HOLD/RELOC_ONLY）、电量、障碍状态、已知房间和已建档家庭成员。",
+      description: "查询 DeepanoBot 当前模式、安全守卫态（NORMAL/HOLD/RELOC_ONLY）、电量、障碍状态、已知地点和已建档家庭成员。",
       parameters: emptyParams,
       run: execGetState,
     },
   ] as const;
+
+  const specs = allSpecs.filter((spec) => spec.enabled);
 
   const taskTools: PluginTaskTool[] = specs.map((spec) => ({
     name: spec.name,
