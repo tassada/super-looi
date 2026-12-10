@@ -7,6 +7,7 @@ import {
   MOVE_PAYLOADS,
   X5_CLIFF_CLEAR_HEX,
   X5_CLIFF_TRIGGERED_HEX,
+  X5_DEFAULT_CLIENT_ID,
   X5WsTransport,
   buildX5WsUrl,
   decodeSignedDrivePayload,
@@ -16,6 +17,7 @@ import {
   motionToPayload,
   parsePowerStatus,
   type X5CalibrationInfo,
+  type X5LeaseConflictInfo,
   type X5WebSocketEventLike,
   type X5WebSocketLike,
 } from "../src/index.js";
@@ -180,53 +182,63 @@ describe("X5WsTransport (Phase 2 zero-BLE EBC-v1 WebSocket transport)", () => {
       createdSocket!.url,
       "ws://192.168.43.100:18095/ws/ebc/v1?token=tok-123",
     );
+    assert.equal(createdSocket!.options?.headers?.["X-Client-Id"], X5_DEFAULT_CLIENT_ID);
+    assert.equal(createdSocket!.options?.headers?.["X-EBC-Token"], "tok-123");
     assert.equal(supervisor.getState(), "ready");
     assert.equal(supervisor.getIsDocked(), true);
     assert.equal(calHints.length, 1);
     assert.equal(calHints[0]!.calibrated, true);
     assert.equal(calHints[0]!.skipBaseCalibration, true);
 
-    // Handshake FEDA/FEF0 must NOT emit WS traffic; only initial 0000 drive frame is sent once.
-    assert.equal(createdSocket!.parsedSent().length, 1);
+    // Handshake FEDA/FEF0 must NOT emit WS traffic; WS hello + initial 0000 drive frame are sent once.
+    assert.equal(createdSocket!.parsedSent().length, 2);
     assert.deepEqual(createdSocket!.parsedSent()[0], {
+      type: "hello",
+      client_id: X5_DEFAULT_CLIENT_ID,
+    });
+    assert.deepEqual(createdSocket!.parsedSent()[1], {
       type: "drive",
       u_lin: 0,
       u_ang: 0,
       u_lat: 0,
       ttl_ms: 150,
+      client_id: X5_DEFAULT_CLIENT_ID,
     });
 
     // Consecutive zero frames are deduplicated.
     await transport.write("drive", MOVE_PAYLOADS.stop);
     await transport.write("drive", MOVE_PAYLOADS.stop);
-    assert.equal(createdSocket!.parsedSent().length, 1);
+    assert.equal(createdSocket!.parsedSent().length, 2);
 
     // Non-zero drive sends frame, then single zero stop sends once, then repeated zero is deduped.
     await transport.write("drive", motionToPayload(64, 127));
     await transport.write("drive", MOVE_PAYLOADS.stop);
     await transport.write("drive", MOVE_PAYLOADS.stop);
     const sent = createdSocket!.parsedSent();
-    assert.equal(sent.length, 3);
-    assert.deepEqual(sent[1], {
+    assert.equal(sent.length, 4);
+    assert.deepEqual(sent[2], {
       type: "drive",
       u_lin: 64 / 127,
       u_ang: 1,
       u_lat: 0,
       ttl_ms: 150,
+      client_id: X5_DEFAULT_CLIENT_ID,
     });
-    assert.deepEqual(sent[2], {
+    assert.deepEqual(sent[3], {
       type: "drive",
       u_lin: 0,
       u_ang: 0,
       u_lat: 0,
       ttl_ms: 150,
+      client_id: X5_DEFAULT_CLIENT_ID,
     });
 
-    // FED1 head writes map to gimbal_look with decoded pitch_deg.
+    // FED1 head writes map to gimbal_look with decoded pitch_deg and client_id.
     await supervisor.setHeadDegrees(75);
     const gimbalFrame = createdSocket!.parsedSent().at(-1);
     assert.equal(gimbalFrame?.type, "express");
     assert.equal(gimbalFrame?.op, "gimbal_look");
+    assert.equal(gimbalFrame?.client_id, X5_DEFAULT_CLIENT_ID);
     assert.ok(Math.abs(Number(gimbalFrame?.pitch_deg) - 75) <= 0.3);
 
     await supervisor.disconnect();
@@ -331,5 +343,174 @@ describe("X5WsTransport (Phase 2 zero-BLE EBC-v1 WebSocket transport)", () => {
     // 6. Unexpected WS drop transitions BodySupervisor to disconnected.
     createdSocket!.simulateUnexpectedDrop();
     assert.equal(supervisor.getState(), "disconnected");
+  });
+
+  it("propagates custom client_id across WS/REST, handles CONTROL_LEASE_HELD/409 + force_takeover, and keeps ESTOP unconditional", async () => {
+    let createdSocket: MockX5WebSocket | null = null;
+    const conflicts: X5LeaseConflictInfo[] = [];
+    const httpCalls: Array<{
+      url: string;
+      method: string;
+      headers?: Record<string, string>;
+      body?: Record<string, unknown>;
+    }> = [];
+
+    let leaseHolder = "rdk-agent-hub";
+    let leaseActive = true;
+
+    const transport = new X5WsTransport({
+      host: "192.168.2.37",
+      port: 18095,
+      clientId: "super-looi-iphone-1",
+      webSocketFactory: (url, opts) => {
+        createdSocket = new MockX5WebSocket(url, opts);
+        return createdSocket;
+      },
+      fetchFn: async (url, init) => {
+        const method = init?.method ?? "GET";
+        const body = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+        httpCalls.push({ url, method, headers: init?.headers, body });
+
+        if (url.endsWith("/api/mgmt/v1/lease/acquire")) {
+          const reqClient = String(body?.client_id ?? "");
+          const forceTakeover = body?.force_takeover === true;
+          if (leaseActive && leaseHolder !== reqClient && !forceTakeover) {
+            return {
+              ok: false,
+              status: 409,
+              text: async () =>
+                JSON.stringify({
+                  ok: false,
+                  reason_code: "CONTROL_LEASE_HELD",
+                  lease: {
+                    active: true,
+                    holder_client_id: leaseHolder,
+                    remaining_sec: 12.5,
+                    ttl_sec: 15,
+                  },
+                }),
+            };
+          }
+          const preempted = leaseActive && leaseHolder !== reqClient;
+          leaseHolder = reqClient;
+          leaseActive = true;
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                reason_code: preempted ? "LEASE_PREEMPTED" : "LEASE_ACQUIRED",
+                lease: {
+                  active: true,
+                  holder_client_id: leaseHolder,
+                  remaining_sec: 15,
+                  ttl_sec: 15,
+                },
+              }),
+          };
+        }
+
+        if (url.endsWith("/api/mgmt/v1/lease/release")) {
+          leaseActive = false;
+          leaseHolder = "";
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                lease: { active: false, holder_client_id: "", remaining_sec: 0, ttl_sec: 15 },
+              }),
+          };
+        }
+
+        if (url.endsWith("/api/ebc/v1/estop")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ accepted: true, estop: true }),
+          };
+        }
+
+        return { ok: false, status: 404, text: async () => "{}" };
+      },
+      onLeaseConflict: (info) => conflicts.push(info),
+    });
+
+    await transport.connect();
+    assert.ok(createdSocket !== null);
+    assert.equal(transport.getClientId(), "super-looi-iphone-1");
+    assert.equal(createdSocket!.options?.headers?.["X-Client-Id"], "super-looi-iphone-1");
+
+    // WS hello, express, intent, step_move all include client_id (with bounded step_move).
+    transport.sendExpress({ op: "wiggle", intensity: 0.5 });
+    transport.sendIntent({ intent: "goto_place", place: "客厅" });
+    transport.sendStepMove({ dist_m: 0.9, lateral_m: -0.5, ttl_ms: 9000 });
+
+    const sent = createdSocket!.parsedSent();
+    assert.deepEqual(sent[0], { type: "hello", client_id: "super-looi-iphone-1" });
+    assert.deepEqual(sent[1], {
+      type: "express",
+      op: "wiggle",
+      intensity: 0.5,
+      client_id: "super-looi-iphone-1",
+    });
+    assert.deepEqual(sent[2], {
+      type: "intent",
+      intent: "goto_place",
+      place: "客厅",
+      client_id: "super-looi-iphone-1",
+    });
+    assert.deepEqual(sent[3], {
+      type: "step_move",
+      dist_m: 0.5,
+      lateral_m: -0.35,
+      ttl_ms: 3000,
+      client_id: "super-looi-iphone-1",
+    });
+
+    // WS CONTROL_LEASE_HELD ack surfaces conflict cleanly without crashing or dropping socket.
+    createdSocket!.pushServerJson({
+      type: "ack",
+      accepted: false,
+      reason_code: "CONTROL_LEASE_HELD",
+      lease: { active: true, holder_client_id: "rdk-agent-hub", remaining_sec: 11, ttl_sec: 15 },
+    });
+    assert.equal(transport.isConnected(), true);
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0]?.holder_client_id, "rdk-agent-hub");
+
+    // REST acquireLease without force_takeover returns 409 cleanly without throwing.
+    const heldRes = await transport.acquireLease();
+    assert.equal(heldRes.ok, false);
+    assert.equal(heldRes.status, 409);
+    assert.equal(heldRes.reason_code, "CONTROL_LEASE_HELD");
+    assert.equal(heldRes.lease?.holder_client_id, "rdk-agent-hub");
+    assert.equal(httpCalls.at(-1)?.headers?.["X-Client-Id"], "super-looi-iphone-1");
+
+    // ESTOP is ALWAYS unconditional even when lease is held by another client.
+    const estopRes = await transport.triggerEstop();
+    assert.equal(estopRes.accepted, true);
+    assert.ok(createdSocket!.parsedSent().some((m) => m.type === "estop"));
+    assert.ok(httpCalls.some((c) => c.url.endsWith("/api/ebc/v1/estop")));
+
+    // Explicit force_takeover: true preempts lease and clears conflict.
+    const takeoverRes = await transport.acquireLease({ forceTakeover: true });
+    assert.equal(takeoverRes.ok, true);
+    assert.equal(takeoverRes.reason_code, "LEASE_PREEMPTED");
+    assert.equal(takeoverRes.lease?.holder_client_id, "super-looi-iphone-1");
+    assert.equal(transport.getLastLeaseConflict(), null);
+    assert.deepEqual(httpCalls.at(-1)?.body, {
+      client_id: "super-looi-iphone-1",
+      force_takeover: true,
+    });
+
+    // Release lease cleanly.
+    const releaseRes = await transport.releaseLease();
+    assert.equal(releaseRes.ok, true);
+    assert.equal(releaseRes.lease?.active, false);
+
+    await transport.disconnect();
   });
 });
