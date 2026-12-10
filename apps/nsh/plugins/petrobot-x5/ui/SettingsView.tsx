@@ -3,14 +3,15 @@ import { ActionButton, SwitchRow, TextField } from "../../../ui/Controls";
 import { PluginVectorIcon } from "../../../ui/plugins/PluginVectorIcon";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
+  DEFAULT_CLIENT_ID,
   DEFAULT_ENABLED_CAPABILITIES,
   DEFAULT_SPEED_PRESET,
   DEFAULT_X5_HOST,
   DEFAULT_X5_PORT,
-  SPEED_PRESET_SCALES,
+  SPEED_GEAR_SCALES,
   type DeepanoBotCapabilitiesConfig,
   type DeepanoBotDiscoveredRobot,
-  type DeepanoBotSpeedPreset,
+  type DeepanoBotSpeedGear,
   type PetRobotX5Command,
   type PetRobotX5State,
 } from "../contracts";
@@ -21,7 +22,9 @@ export function PetRobotX5SettingsView(props: {
   const showManualOverride = signal(false);
   const hostDraft = signal<string | null>(null);
   const portDraft = signal<string | null>(null);
+  const clientIdDraft = signal<string | null>(null);
   const tokenDraft = signal("");
+  const placeNameDraft = signal("");
   const enrollNameDraft = signal("");
   const localError = signal("");
 
@@ -37,10 +40,15 @@ export function PetRobotX5SettingsView(props: {
 
   const hostValue = () => hostDraft() ?? state()?.config?.x5Host ?? DEFAULT_X5_HOST;
   const portValue = () => portDraft() ?? String(state()?.config?.x5Port ?? DEFAULT_X5_PORT);
+  const clientIdValue = () =>
+    clientIdDraft() ?? state()?.config?.clientId ?? DEFAULT_CLIENT_ID;
   const capsConfig = (): DeepanoBotCapabilitiesConfig =>
     state()?.config?.enabledCapabilities ?? DEFAULT_ENABLED_CAPABILITIES;
-  const speedPreset = (): DeepanoBotSpeedPreset =>
+  const speedPreset = (): DeepanoBotSpeedGear =>
     state()?.config?.speedPreset ?? DEFAULT_SPEED_PRESET;
+  const controlLease = () => state()?.controlLease ?? null;
+  const leaseConflict = () => state()?.leaseConflict ?? null;
+  const policySyncStatus = () => state()?.policySyncStatus ?? "unknown";
 
   const statusDotClass = () => {
     if (!enabled()) return "w-2 h-2 rounded-full bg-subtle-text";
@@ -101,7 +109,7 @@ export function PetRobotX5SettingsView(props: {
     });
   };
 
-  const setSpeedPreset = (preset: DeepanoBotSpeedPreset) => {
+  const setSpeedPreset = (preset: DeepanoBotSpeedGear) => {
     void props.ctx.sendCommand({
       type: "update_config",
       speedPreset: preset,
@@ -111,6 +119,7 @@ export function PetRobotX5SettingsView(props: {
   const handleSaveManual = () => {
     const cleanHost = hostValue().trim();
     const parsedPort = Number.parseInt(portValue().trim(), 10);
+    const cleanClientId = clientIdValue().trim() || DEFAULT_CLIENT_ID;
     if (!cleanHost) {
       localError.set(isEn() ? "Host IP is required" : "请填写机器人主机 IP 地址");
       return;
@@ -126,6 +135,7 @@ export function PetRobotX5SettingsView(props: {
         type: "update_config",
         x5Host: cleanHost,
         x5Port: parsedPort,
+        clientId: cleanClientId,
         autoConnect: false,
         ...(token ? { apiToken: token } : {}),
       })
@@ -133,8 +143,30 @@ export function PetRobotX5SettingsView(props: {
         if (res && !props.ctx.uiError()) {
           hostDraft.set(null);
           portDraft.set(null);
+          clientIdDraft.set(null);
           tokenDraft.set("");
           props.ctx.notify(isEn() ? "Manual address saved" : "手动地址已保存并连接");
+        }
+      });
+  };
+
+  const handleSavePlace = () => {
+    const clean = placeNameDraft().trim();
+    if (!clean) {
+      localError.set(isEn() ? "Please enter a place name first" : "请先填写要保存的地点名称");
+      return;
+    }
+    localError.set("");
+    void props.ctx
+      .sendCommand({
+        type: "save_place",
+        name: clean,
+        useCurrentPose: true,
+      })
+      .then((res) => {
+        if (res && !props.ctx.uiError()) {
+          placeNameDraft.set("");
+          props.ctx.notify(isEn() ? `Saved place "${clean}"` : `已保存地点「${clean}」`);
         }
       });
   };
@@ -165,13 +197,43 @@ export function PetRobotX5SettingsView(props: {
   const persons = () => capabilities()?.world_knowledge?.persons ?? [];
 
   const speedReadout = () => {
-    const scale = SPEED_PRESET_SCALES[speedPreset()] ?? 0.7;
+    const scale = SPEED_GEAR_SCALES[speedPreset()] ?? 0.65;
     const baseLin = capabilities()?.limits?.linear_mps ?? 0.5;
     const hwMaxLin = capabilities()?.chassis_limits?.max_linear_mps ?? 1.0;
     const effLin = (baseLin * scale).toFixed(2);
+    const syncTag =
+      policySyncStatus() === "synced"
+        ? isEn()
+          ? " · Policy SSOT Synced"
+          : " · 板端策略已同步"
+        : policySyncStatus() === "legacy_local"
+          ? isEn()
+            ? " · Local Fallback (V2.0)"
+            : " · 本地模式 (V2.0兼容)"
+          : "";
     return isEn()
-      ? `Effective cap ${effLin} m/s (Companion max ${baseLin.toFixed(2)} m/s · Chassis max ${hwMaxLin.toFixed(1)} m/s)`
-      : `当前有效上限 ${effLin} m/s（伴侣上限 ${baseLin.toFixed(2)} m/s · 底盘物理上限 ${hwMaxLin.toFixed(1)} m/s）`;
+      ? `Effective cap ${effLin} m/s (Companion max ${baseLin.toFixed(2)} m/s · Chassis max ${hwMaxLin.toFixed(1)} m/s)${syncTag}`
+      : `当前有效上限 ${effLin} m/s（伴侣上限 ${baseLin.toFixed(2)} m/s · 底盘物理上限 ${hwMaxLin.toFixed(1)} m/s）${syncTag}`;
+  };
+
+  const leaseSummary = () => {
+    const conflict = leaseConflict();
+    if (conflict) {
+      return isEn()
+        ? `Held by "${conflict.holder_client_id || "another client"}" (CONTROL_LEASE_HELD)`
+        : `控车权正由「${conflict.holder_client_id || "其他客户端"}」持有（CONTROL_LEASE_HELD）`;
+    }
+    const lease = controlLease();
+    if (!lease || !lease.active) {
+      return isEn()
+        ? `Idle · client_id=${state()?.config?.clientId ?? DEFAULT_CLIENT_ID}`
+        : `空闲可随时接管 · client_id=${state()?.config?.clientId ?? DEFAULT_CLIENT_ID}`;
+    }
+    const rem =
+      typeof lease.remaining_sec === "number" ? ` (${lease.remaining_sec.toFixed(0)}s)` : "";
+    return isEn()
+      ? `Holder: ${lease.holder_client_id}${rem}`
+      : `当前持有人：${lease.holder_client_id}${rem}`;
   };
 
   return (
@@ -295,27 +357,35 @@ export function PetRobotX5SettingsView(props: {
             </View>
           </If>
 
-          {/* 速度档位设定（人固定，AI 不可超速） */}
+          {/* 速度档位设定（ARCH-V3-25 四档，板端 Policy SSOT 双向同步） */}
           <View class="rounded-xl bg-muted p-3 gap-2">
             <Text class="text-foreground text-xs font-bold">
-              {isEn() ? "Fixed Speed Preset (Human-Locked)" : "运动速度档位（由人固定，AI 不可越权超速）"}
+              {isEn() ? "Fixed Speed Gear (Board Policy SSOT)" : "运动速度档位（由人固定，同步板端 Policy SSOT）"}
             </Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <ActionButton
-                testID="deepanobot-speed-slow"
+                testID="deepanobot-speed-gentle"
                 compact
-                kind={speedPreset() === "slow" ? "primary" : "quiet"}
-                label={isEn() ? "Slow (40%)" : "慢速 40%"}
+                kind={speedPreset() === "gentle" ? "primary" : "quiet"}
+                label={isEn() ? "Gentle (45%)" : "轻柔 45%"}
                 disabled={busy() || !enabled()}
-                onPress={() => setSpeedPreset("slow")}
+                onPress={() => setSpeedPreset("gentle")}
               />
               <ActionButton
                 testID="deepanobot-speed-standard"
                 compact
                 kind={speedPreset() === "standard" ? "primary" : "quiet"}
-                label={isEn() ? "Standard (70%)" : "标准 70%"}
+                label={isEn() ? "Standard (65%)" : "标准 65%"}
                 disabled={busy() || !enabled()}
                 onPress={() => setSpeedPreset("standard")}
+              />
+              <ActionButton
+                testID="deepanobot-speed-agile"
+                compact
+                kind={speedPreset() === "agile" ? "primary" : "quiet"}
+                label={isEn() ? "Agile (85%)" : "灵动 85%"}
+                disabled={busy() || !enabled()}
+                onPress={() => setSpeedPreset("agile")}
               />
               <ActionButton
                 testID="deepanobot-speed-high"
@@ -327,6 +397,56 @@ export function PetRobotX5SettingsView(props: {
               />
             </View>
             <Text class="text-muted-foreground text-xs font-mono">{speedReadout()}</Text>
+          </View>
+
+          {/* 多端控车租约共存状态（ARCH-V3-25） */}
+          <View
+            class={
+              leaseConflict()
+                ? "rounded-xl bg-muted border border-warning p-3 gap-2"
+                : "rounded-xl bg-muted p-3 gap-2"
+            }
+          >
+            <Text class="text-foreground text-xs font-bold">
+              {isEn() ? "Multi-Client Control Lease" : "多客户端控车租约（ESTOP 永不拦截）"}
+            </Text>
+            <Text testID="deepanobot-lease-status" class="text-muted-foreground text-xs font-mono">
+              {leaseSummary()}
+            </Text>
+            <If when={isConnected()}>
+              <View class="flex-row flex-wrap items-center gap-2">
+                <ActionButton
+                  testID="deepanobot-lease-takeover-btn"
+                  compact
+                  kind={leaseConflict() ? "primary" : "quiet"}
+                  label={isEn() ? "Force Takeover" : "强制接管控车权"}
+                  disabled={busy() || !enabled()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "acquire_lease", forceTakeover: true });
+                  }}
+                />
+                <ActionButton
+                  testID="deepanobot-lease-release-btn"
+                  compact
+                  kind="quiet"
+                  label={isEn() ? "Release Lease" : "释放租约"}
+                  disabled={busy() || !enabled()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "release_lease" });
+                  }}
+                />
+                <ActionButton
+                  testID="deepanobot-sync-policy-btn"
+                  compact
+                  kind="quiet"
+                  label={isEn() ? "Sync Policy" : "同步板端策略"}
+                  disabled={busy() || !enabled()}
+                  onPress={() => {
+                    void props.ctx.sendCommand({ type: "sync_policy" });
+                  }}
+                />
+              </View>
+            </If>
           </View>
 
           {/* 高级手动覆盖（默认折叠，免去日常手输地址） */}
@@ -370,6 +490,15 @@ export function PetRobotX5SettingsView(props: {
                     if (localError()) localError.set("");
                   }}
                   placeholder={String(DEFAULT_X5_PORT)}
+                />
+                <TextField
+                  testID="petrobot-x5-client-id"
+                  compact
+                  mono
+                  label={isEn() ? "Client ID (Control Lease)" : "客户端标识 (client_id)"}
+                  value={clientIdValue()}
+                  onChange={(val) => clientIdDraft.set(val)}
+                  placeholder={DEFAULT_CLIENT_ID}
                 />
                 <TextField
                   testID="petrobot-x5-token"
@@ -524,13 +653,33 @@ export function PetRobotX5SettingsView(props: {
             </Text>
           </View>
 
-          <View class="rounded-xl bg-muted p-3 gap-1">
+          <View class="rounded-xl bg-muted p-3 gap-2">
             <Text class="text-foreground text-xs font-semibold">
-              {isEn() ? "Known Map Places (Phase 2: Add/Delete/Map Write)" : "已知地图地点（Phase 2 扩展设定/删除地点与建图管理）"}
+              {isEn() ? "Known Map Places (Management Plane)" : "已知语义地点（支持保存当前位置）"}
             </Text>
             <Text class="text-muted-foreground text-xs">
               {places().length > 0 ? places().join("、") : isEn() ? "None" : "暂无已标注地点"}
             </Text>
+            <If when={isConnected()}>
+              <View class="flex-row items-center gap-2">
+                <View class="flex-1 min-w-0">
+                  <TextField
+                    testID="deepanobot-place-name"
+                    compact
+                    value={placeNameDraft()}
+                    onChange={(val) => placeNameDraft.set(val)}
+                    placeholder={isEn() ? "Place name (current pose)" : "输入地点名（保存当前位姿）"}
+                  />
+                </View>
+                <ActionButton
+                  testID="deepanobot-save-place-btn"
+                  compact
+                  label={isEn() ? "Save" : "保存地点"}
+                  disabled={busy() || !enabled()}
+                  onPress={handleSavePlace}
+                />
+              </View>
+            </If>
           </View>
 
           <View class="rounded-xl bg-muted p-3 gap-2">

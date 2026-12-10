@@ -4,14 +4,28 @@ import type {
   PluginNetworkCapability,
   PluginWebSocketConnection,
 } from "../../../runtime/plugins/contracts.js";
-import type {
-  EbcBodyEvent,
-  EbcCapabilities,
-  EbcState,
-  PetRobotX5ConnectionState,
+import {
+  DEFAULT_CLIENT_ID,
+  SPEED_GEAR_SCALES,
+  type DeepanoBotSpeedGear,
+  type EbcBodyEvent,
+  type EbcCapabilities,
+  type EbcControlLease,
+  type EbcFurnitureEntry,
+  type EbcLeaseConflict,
+  type EbcMapStatus,
+  type EbcPersonEntry,
+  type EbcPlaceEntry,
+  type EbcState,
+  type EbcTaskRecord,
+  type EmbodiedPolicy,
+  type EmbodiedPolicyPatch,
+  type PetRobotX5ConnectionState,
 } from "../contracts.js";
 
 const RECONNECT_BACKOFF_MS = [1_500, 3_000, 6_000, 12_000, 20_000] as const;
+
+const LEASE_GATED_WS_TYPES = new Set(["hello", "drive", "express", "intent", "step_move"]);
 
 export interface EbcFetchResponseLike {
   readonly ok: boolean;
@@ -33,6 +47,58 @@ export interface EbcTargetEndpoint {
   readonly host: string;
   readonly port: number;
   readonly apiToken?: string;
+  readonly clientId?: string;
+}
+
+export interface EbcLeaseResult {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly reason_code: string;
+  readonly lease: EbcControlLease | null;
+  readonly legacy_unsupported?: boolean;
+}
+
+export interface EbcPolicyResult {
+  readonly supported: boolean;
+  readonly ok: boolean;
+  readonly status: number;
+  readonly policy: EmbodiedPolicy | null;
+}
+
+export interface EbcMapStatusResult {
+  readonly supported: boolean;
+  readonly ok: boolean;
+  readonly status: number;
+  readonly mapStatus: EbcMapStatus | null;
+}
+
+export interface EbcPlacesResult {
+  readonly supported: boolean;
+  readonly ok: boolean;
+  readonly status: number;
+  readonly places: readonly EbcPlaceEntry[];
+  readonly ai_furniture: readonly EbcFurnitureEntry[];
+  readonly keepout_enforced: boolean;
+}
+
+export interface EbcPersonsResult {
+  readonly supported: boolean;
+  readonly ok: boolean;
+  readonly status: number;
+  readonly persons: readonly EbcPersonEntry[];
+}
+
+export interface EbcActiveTaskResult {
+  readonly supported: boolean;
+  readonly ok: boolean;
+  readonly status: number;
+  readonly active: EbcTaskRecord | null;
+  readonly last_finished: EbcTaskRecord | null;
+}
+
+export function normalizeEbcClientId(clientId?: string): string {
+  const clean = (clientId ?? "").trim();
+  return clean.length > 0 ? clean : DEFAULT_CLIENT_ID;
 }
 
 export function buildEbcHttpBaseUrl(host: string, port: number): string {
@@ -48,8 +114,11 @@ export function buildEbcWsUrl(host: string, port: number, apiToken?: string): st
 export function buildEbcAuthHeaders(
   apiToken?: string,
   jsonBody = false,
+  clientId?: string,
 ): Record<string, string> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    "X-Client-Id": normalizeEbcClientId(clientId),
+  };
   if (jsonBody) {
     headers["Content-Type"] = "application/json";
   }
@@ -61,9 +130,75 @@ export function buildEbcAuthHeaders(
   return headers;
 }
 
+export function parseControlLease(raw: unknown): EbcControlLease | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (!("active" in obj) && !("holder_client_id" in obj)) return null;
+  return {
+    active: Boolean(obj.active),
+    holder_client_id: typeof obj.holder_client_id === "string" ? obj.holder_client_id : "",
+    ...(typeof obj.acquired_at === "number" || obj.acquired_at === null
+      ? { acquired_at: obj.acquired_at as number | null }
+      : {}),
+    ...(typeof obj.remaining_sec === "number" && Number.isFinite(obj.remaining_sec)
+      ? { remaining_sec: obj.remaining_sec }
+      : {}),
+    ...(typeof obj.ttl_sec === "number" && Number.isFinite(obj.ttl_sec)
+      ? { ttl_sec: obj.ttl_sec }
+      : {}),
+  };
+}
+
+function normalizePolicySpeedGear(raw: unknown): DeepanoBotSpeedGear {
+  const clean = String(raw ?? "").trim().toLowerCase();
+  if (clean === "gentle" || clean === "slow") return "gentle";
+  if (clean === "standard") return "standard";
+  if (clean === "agile") return "agile";
+  if (clean === "high") return "high";
+  return "standard";
+}
+
+export function parseEmbodiedPolicy(raw: unknown): EmbodiedPolicy | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (!("speed_gear" in obj) && !("mcp_groups" in obj)) return null;
+  const speedGear = normalizePolicySpeedGear(obj.speed_gear);
+  const rawScale = typeof obj.speed_scale === "number" && Number.isFinite(obj.speed_scale)
+    ? Math.max(0.25, Math.min(1.0, obj.speed_scale))
+    : SPEED_GEAR_SCALES[speedGear];
+  const rawGroups =
+    obj.mcp_groups && typeof obj.mcp_groups === "object"
+      ? (obj.mcp_groups as Record<string, unknown>)
+      : {};
+  return {
+    ...(typeof obj.schema_version === "number" ? { schema_version: obj.schema_version } : {}),
+    ...(typeof obj.updated_at === "string" || typeof obj.updated_at === "number" || obj.updated_at === null
+      ? { updated_at: obj.updated_at as string | number | null }
+      : {}),
+    speed_gear: speedGear,
+    speed_scale: rawScale,
+    ...(typeof obj.wake_auto_turn_enabled === "boolean"
+      ? { wake_auto_turn_enabled: obj.wake_auto_turn_enabled }
+      : {}),
+    keepout_enforced: false,
+    mcp_groups: {
+      read_state: true,
+      map_nav: typeof rawGroups.map_nav === "boolean" ? rawGroups.map_nav : true,
+      person_follow: typeof rawGroups.person_follow === "boolean" ? rawGroups.person_follow : true,
+      mapless_roam: typeof rawGroups.mapless_roam === "boolean" ? rawGroups.mapless_roam : true,
+      express_motion: typeof rawGroups.express_motion === "boolean" ? rawGroups.express_motion : true,
+    },
+  };
+}
+
+function isLegacyNotSupportedStatus(status: number): boolean {
+  return status === 404 || status === 405 || status === 501;
+}
+
 export class EbcClient {
   private readonly fetchFn: EbcFetchFn;
   private readonly reconnectDelaysMs: readonly number[];
+  private readonly now: () => number;
   private ws: PluginWebSocketConnection | null = null;
   private connScope: EffectScope | null = null;
   private running = false;
@@ -80,11 +215,15 @@ export class EbcClient {
         state: PetRobotX5ConnectionState,
         error?: PluginFailure,
       ) => void;
+      readonly onConnected?: () => void;
       readonly onCapabilities: (capabilities: EbcCapabilities) => void;
       readonly onState: (state: EbcState) => void;
       readonly onBodyEvent: (event: EbcBodyEvent) => void;
+      readonly onLeaseChange?: (lease: EbcControlLease | null) => void;
+      readonly onLeaseConflict?: (conflict: EbcLeaseConflict) => void;
       readonly fetchFn?: EbcFetchFn;
       readonly reconnectDelaysMs?: readonly number[];
+      readonly now?: () => number;
     },
   ) {
     this.fetchFn =
@@ -96,9 +235,14 @@ export class EbcClient {
         return globalThis.fetch(url, init);
       });
     this.reconnectDelaysMs = options.reconnectDelaysMs ?? RECONNECT_BACKOFF_MS;
+    this.now = options.now ?? (() => Date.now());
     options.scope.onDispose(() => {
       void this.stop();
     });
+  }
+
+  public getClientId(): string {
+    return normalizeEbcClientId(this.options.getTarget().clientId);
   }
 
   public isWsOpen(): boolean {
@@ -136,6 +280,7 @@ export class EbcClient {
 
   public async fetchState(signal?: AbortSignal): Promise<EbcState> {
     const data = (await this.requestJson("GET", "/api/ebc/v1/state", undefined, signal)) as EbcState;
+    this.notifyLeaseFromObject(data);
     this.options.onState(data);
     return data;
   }
@@ -158,24 +303,42 @@ export class EbcClient {
     payload: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    return (await this.requestJson("POST", "/api/ebc/v1/intent", payload, signal)) as Record<
-      string,
-      unknown
-    >;
+    const enriched = this.withClientId(payload);
+    return this.sendLeaseAwarePost("/api/ebc/v1/intent", enriched, signal);
   }
 
   public async sendExpress(
     payload: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    return (await this.requestJson("POST", "/api/ebc/v1/express", payload, signal)) as Record<
-      string,
-      unknown
-    >;
+    const enriched = this.withClientId(payload);
+    return this.sendLeaseAwarePost("/api/ebc/v1/express", enriched, signal);
   }
 
+  public async sendStepMove(
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const enriched = this.withClientId(payload);
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/ebc/v1/step_move",
+      enriched,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        accepted: false,
+        reason_code: "STEP_MOVE_UNSUPPORTED_LEGACY",
+        status,
+        legacy_unsupported: true,
+      };
+    }
+    return this.handleLeaseAwareResponse("/api/ebc/v1/step_move", ok, status, body);
+  }
+
+  /** Unconditional hardware ESTOP over WS fast path + REST fallback — NEVER gated by lease. */
   public async triggerEstop(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    // Low-latency WS fast path in parallel with guaranteed REST fallback.
     if (this.ws) {
       try {
         await this.ws.write(JSON.stringify({ type: "estop" }));
@@ -196,47 +359,577 @@ export class EbcClient {
     }
   }
 
+  /** Query current `ARCH-V3-25` multi-client control lease (`GET /api/mgmt/v1/lease`). */
+  public async getLease(signal?: AbortSignal): Promise<EbcLeaseResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus("GET", "/api/mgmt/v1/lease", undefined, signal);
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        ok: false,
+        status,
+        reason_code: "LEGACY_UNSUPPORTED",
+        lease: null,
+        legacy_unsupported: true,
+      };
+    }
+    const lease = parseControlLease(body.lease);
+    if (lease) this.options.onLeaseChange?.(lease);
+    return {
+      ok: ok && body.ok !== false,
+      status,
+      reason_code: typeof body.reason_code === "string" ? body.reason_code : ok ? "OK" : `HTTP_${status}`,
+      lease,
+    };
+  }
+
+  /** Acquire or preempt (`force_takeover: true`) control lease without throwing on HTTP 409. */
+  public async acquireLease(
+    options: {
+      readonly forceTakeover?: boolean;
+      readonly ttlSec?: number;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<EbcLeaseResult> {
+    const payload: Record<string, unknown> = {
+      client_id: this.getClientId(),
+      ...(options.forceTakeover === true ? { force_takeover: true } : {}),
+      ...(typeof options.ttlSec === "number" && Number.isFinite(options.ttlSec) && options.ttlSec > 0
+        ? { ttl_sec: options.ttlSec }
+        : {}),
+    };
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/lease/acquire",
+      payload,
+      options.signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        ok: false,
+        status,
+        reason_code: "LEGACY_UNSUPPORTED",
+        lease: null,
+        legacy_unsupported: true,
+      };
+    }
+    const lease = parseControlLease(body.lease);
+    const reasonCode =
+      typeof body.reason_code === "string"
+        ? body.reason_code
+        : status === 409
+          ? "CONTROL_LEASE_HELD"
+          : ok
+            ? "LEASE_ACQUIRED"
+            : `HTTP_${status}`;
+    if (lease) this.options.onLeaseChange?.(lease);
+    if (status === 409 || reasonCode === "CONTROL_LEASE_HELD") {
+      this.emitLeaseConflict(reasonCode, lease, status);
+      return { ok: false, status, reason_code: reasonCode, lease };
+    }
+    return { ok: ok && body.ok !== false, status, reason_code: reasonCode, lease };
+  }
+
+  /** Release control lease (`POST /api/mgmt/v1/lease/release`). */
+  public async releaseLease(
+    options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
+  ): Promise<EbcLeaseResult> {
+    const payload: Record<string, unknown> = {
+      client_id: this.getClientId(),
+      ...(options.force === true ? { force: true } : {}),
+    };
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/lease/release",
+      payload,
+      options.signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        ok: false,
+        status,
+        reason_code: "LEGACY_UNSUPPORTED",
+        lease: null,
+        legacy_unsupported: true,
+      };
+    }
+    const lease = parseControlLease(body.lease);
+    if (lease) this.options.onLeaseChange?.(lease);
+    return {
+      ok: ok && body.ok !== false,
+      status,
+      reason_code:
+        typeof body.reason_code === "string"
+          ? body.reason_code
+          : ok
+            ? "LEASE_RELEASED"
+            : status === 403
+              ? "NOT_LEASE_HOLDER"
+              : `HTTP_${status}`,
+      lease,
+    };
+  }
+
+  /** Fetch on-board policy SSOT (`GET /api/mgmt/v1/policy`), gracefully degrading on V2.0 HTTP 404. */
+  public async fetchPolicy(signal?: AbortSignal): Promise<EbcPolicyResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus("GET", "/api/mgmt/v1/policy", undefined, signal);
+    if (isLegacyNotSupportedStatus(status)) {
+      return { supported: false, ok: false, status, policy: null };
+    }
+    const policy = parseEmbodiedPolicy(body.policy);
+    if (!ok || !policy) {
+      return { supported: false, ok: false, status, policy: null };
+    }
+    return { supported: true, ok: true, status, policy };
+  }
+
+  /** Push policy SSOT update (`PUT /api/mgmt/v1/policy`), gracefully degrading on V2.0 HTTP 404. */
+  public async updatePolicy(
+    patch: EmbodiedPolicyPatch,
+    signal?: AbortSignal,
+  ): Promise<EbcPolicyResult> {
+    const payload: Record<string, unknown> = {};
+    if (patch.speed_gear !== undefined) payload.speed_gear = patch.speed_gear;
+    if (patch.speed_scale !== undefined) {
+      payload.speed_scale = Math.max(0.25, Math.min(1.0, patch.speed_scale));
+    }
+    if (patch.wake_auto_turn_enabled !== undefined) {
+      payload.wake_auto_turn_enabled = Boolean(patch.wake_auto_turn_enabled);
+    }
+    if (patch.mcp_groups !== undefined) {
+      payload.mcp_groups = {
+        ...patch.mcp_groups,
+        read_state: true,
+      };
+    }
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "PUT",
+      "/api/mgmt/v1/policy",
+      payload,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { supported: false, ok: false, status, policy: null };
+    }
+    const policy = parseEmbodiedPolicy(body.policy);
+    return {
+      supported: ok && policy !== null,
+      ok: ok && body.ok !== false,
+      status,
+      policy,
+    };
+  }
+
+  /** Query active / last finished board task (`GET /api/mgmt/v1/tasks/active`). */
+  public async getActiveTask(signal?: AbortSignal): Promise<EbcActiveTaskResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      "/api/mgmt/v1/tasks/active",
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { supported: false, ok: false, status, active: null, last_finished: null };
+    }
+    return {
+      supported: ok,
+      ok: ok && body.ok !== false,
+      status,
+      active:
+        body.active && typeof body.active === "object" ? (body.active as EbcTaskRecord) : null,
+      last_finished:
+        body.last_finished && typeof body.last_finished === "object"
+          ? (body.last_finished as EbcTaskRecord)
+          : null,
+    };
+  }
+
+  /** Cancel active motion/navigation task (`POST /api/mgmt/v1/tasks/cancel`) with V2.0 fallback. */
+  public async cancelTask(
+    reason?: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const payload: Record<string, unknown> = {
+      client_id: this.getClientId(),
+      ...(reason && reason.trim() ? { reason: reason.trim() } : {}),
+    };
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/tasks/cancel",
+      payload,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      void this.sendWsJson({ type: "express", op: "stop" });
+      const fallback = await this.sendIntent({ intent: "idle" }, signal);
+      return { ...fallback, ok: fallback.accepted !== false, legacy_fallback: true };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Query map status (`GET /api/mgmt/v1/map/status`). */
+  public async getMapStatus(signal?: AbortSignal): Promise<EbcMapStatusResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      "/api/mgmt/v1/map/status",
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { supported: false, ok: false, status, mapStatus: null };
+    }
+    if (!ok) {
+      return { supported: false, ok: false, status, mapStatus: null };
+    }
+    return {
+      supported: true,
+      ok: body.ok !== false,
+      status,
+      mapStatus: body as EbcMapStatus,
+    };
+  }
+
+  /** List semantic places & isolated AI furniture (`GET /api/mgmt/v1/places`). */
+  public async listPlaces(signal?: AbortSignal): Promise<EbcPlacesResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      "/api/mgmt/v1/places",
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        supported: false,
+        ok: false,
+        status,
+        places: [],
+        ai_furniture: [],
+        keepout_enforced: false,
+      };
+    }
+    const places = Array.isArray(body.places) ? (body.places as EbcPlaceEntry[]) : [];
+    const aiFurniture = Array.isArray(body.ai_furniture)
+      ? (body.ai_furniture as EbcFurnitureEntry[])
+      : [];
+    return {
+      supported: ok && (Array.isArray(body.places) || body.ok === true),
+      ok: ok && body.ok !== false,
+      status,
+      places,
+      ai_furniture: aiFurniture,
+      keepout_enforced: false,
+    };
+  }
+
+  /** Create or update a semantic place (`POST /api/mgmt/v1/places`). */
+  public async savePlace(
+    payload: {
+      readonly name: string;
+      readonly category?: string;
+      readonly use_current_pose?: boolean;
+      readonly x?: number;
+      readonly y?: number;
+      readonly yaw?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const reqBody: Record<string, unknown> = {
+      name: payload.name.trim(),
+      ...(payload.category && payload.category.trim() ? { category: payload.category.trim() } : {}),
+      ...(payload.use_current_pose !== undefined ? { use_current_pose: payload.use_current_pose } : {}),
+      ...(typeof payload.x === "number" ? { x: payload.x } : {}),
+      ...(typeof payload.y === "number" ? { y: payload.y } : {}),
+      ...(typeof payload.yaw === "number" ? { yaw: payload.yaw } : {}),
+    };
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/places",
+      reqBody,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return {
+        ok: false,
+        accepted: false,
+        reason_code: "MGMT_UNSUPPORTED_LEGACY",
+        status,
+        legacy_unsupported: true,
+      };
+    }
+    return {
+      ...body,
+      ok: ok && body.ok !== false,
+      accepted: ok && body.ok !== false,
+      status,
+    };
+  }
+
+  /** Delete a semantic place by name (`DELETE /api/mgmt/v1/places/:name`). */
+  public async deletePlace(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const clean = name.trim();
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "DELETE",
+      `/api/mgmt/v1/places/${encodeURIComponent(clean)}`,
+      undefined,
+      signal,
+    );
+    if (status === 404 && !("deleted" in body) && !("places" in body)) {
+      return {
+        ok: false,
+        accepted: false,
+        reason_code: "MGMT_UNSUPPORTED_LEGACY",
+        status,
+        legacy_unsupported: true,
+      };
+    }
+    if (status === 405 || status === 501) {
+      return {
+        ok: false,
+        accepted: false,
+        reason_code: "MGMT_UNSUPPORTED_LEGACY",
+        status,
+        legacy_unsupported: true,
+      };
+    }
+    return {
+      ...body,
+      ok: ok && body.ok !== false,
+      accepted: ok && body.ok !== false,
+      status,
+    };
+  }
+
+  /** List ReID enrolled persons (`GET /api/mgmt/v1/persons`). */
+  public async listPersons(signal?: AbortSignal): Promise<EbcPersonsResult> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      "/api/mgmt/v1/persons",
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { supported: false, ok: false, status, persons: [] };
+    }
+    const persons = Array.isArray(body.persons) ? (body.persons as EbcPersonEntry[]) : [];
+    return {
+      supported: ok && (Array.isArray(body.persons) || body.ok === true),
+      ok: ok && body.ok !== false,
+      status,
+      persons,
+    };
+  }
+
+  /**
+   * Human management plane person enrollment (`POST /api/mgmt/v1/persons/enroll`).
+   * Gracefully falls back to legacy V2.0 `POST /api/ebc/v1/intent` on HTTP 404.
+   */
+  public async enrollPerson(
+    payload: {
+      readonly display_name: string;
+      readonly person_id?: string;
+      readonly append?: boolean;
+      readonly samples?: number;
+      readonly timeout_sec?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const reqBody: Record<string, unknown> = {
+      display_name: payload.display_name.trim(),
+      ...(payload.person_id ? { person_id: payload.person_id } : {}),
+      ...(payload.append !== undefined ? { append: payload.append } : {}),
+      ...(payload.samples !== undefined ? { samples: payload.samples } : {}),
+      ...(payload.timeout_sec !== undefined ? { timeout_sec: payload.timeout_sec } : {}),
+    };
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/persons/enroll",
+      reqBody,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return this.sendIntent(
+        {
+          intent: "enroll_person",
+          display_name: payload.display_name.trim(),
+        },
+        signal,
+      );
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Rename an enrolled person (`PATCH /api/mgmt/v1/persons/:id`). */
+  public async renamePerson(
+    personId: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "PATCH",
+      `/api/mgmt/v1/persons/${encodeURIComponent(personId.trim())}`,
+      { name: name.trim() },
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status, legacy_unsupported: true };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Delete an enrolled person (`DELETE /api/mgmt/v1/persons/:id`). */
+  public async deletePerson(
+    personId: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "DELETE",
+      `/api/mgmt/v1/persons/${encodeURIComponent(personId.trim())}`,
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status, legacy_unsupported: true };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
   /** Send a JSON frame over the active EBC-v1 WebSocket (returns false if disconnected). */
   public async sendWsJson(payload: Record<string, unknown>): Promise<boolean> {
     const sock = this.ws;
     if (!sock) return false;
+    const msgType = String(payload.type ?? "").trim().toLowerCase();
+    const wire =
+      LEASE_GATED_WS_TYPES.has(msgType)
+        ? this.withClientId(payload)
+        : payload;
     try {
-      await sock.write(JSON.stringify(payload));
+      await sock.write(JSON.stringify(wire));
       return true;
     } catch {
       return false;
     }
   }
 
-  private async requestJson(
-    method: "GET" | "POST",
+  private withClientId(payload: Record<string, unknown>): Record<string, unknown> {
+    const existing = typeof payload.client_id === "string" ? payload.client_id.trim() : "";
+    return {
+      ...payload,
+      client_id: existing || this.getClientId(),
+    };
+  }
+
+  private async sendLeaseAwarePost(
+    path: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const res = await this.requestJsonWithStatus("POST", path, body, signal);
+    return this.handleLeaseAwareResponse(path, res.ok, res.status, res.body);
+  }
+
+  private handleLeaseAwareResponse(
+    path: string,
+    ok: boolean,
+    status: number,
+    body: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const lease = parseControlLease(body.lease);
+    if (lease) {
+      this.options.onLeaseChange?.(lease);
+    }
+    const reasonCode = String(body.reason_code ?? body.code ?? "").trim().toUpperCase();
+    if (status === 409 || reasonCode === "CONTROL_LEASE_HELD") {
+      this.emitLeaseConflict(reasonCode || "CONTROL_LEASE_HELD", lease, status);
+      return {
+        ...body,
+        accepted: false,
+        reason_code: reasonCode || "CONTROL_LEASE_HELD",
+        ...(lease ? { lease } : {}),
+        status,
+      };
+    }
+    if (!ok) {
+      const reason =
+        "error" in body && body.error !== undefined
+          ? String(body.error)
+          : `HTTP ${status} from ${path}`;
+      throw new Error(reason);
+    }
+    return body;
+  }
+
+  private notifyLeaseFromObject(obj: unknown): void {
+    if (!obj || typeof obj !== "object") return;
+    const lease = parseControlLease((obj as Record<string, unknown>).lease);
+    if (lease) {
+      this.options.onLeaseChange?.(lease);
+    }
+  }
+
+  private emitLeaseConflict(
+    reasonCode: string,
+    lease: EbcControlLease | null,
+    status?: number,
+  ): void {
+    this.options.onLeaseConflict?.({
+      reason_code: reasonCode,
+      holder_client_id: lease?.holder_client_id ?? "",
+      lease,
+      ...(status !== undefined ? { status } : {}),
+      atMs: this.now(),
+    });
+  }
+
+  private async requestJsonWithStatus(
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<unknown> {
+  ): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly body: Record<string, unknown>;
+  }> {
     const target = this.options.getTarget();
     const url = `${buildEbcHttpBaseUrl(target.host, target.port)}${path}`;
-    const headers = buildEbcAuthHeaders(target.apiToken, method === "POST");
+    const hasJsonBody = method === "POST" || method === "PUT" || method === "PATCH";
+    const headers = buildEbcAuthHeaders(target.apiToken, hasJsonBody, target.clientId);
     const response = await this.fetchFn(url, {
       method,
       headers,
-      ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+      ...(hasJsonBody ? { body: JSON.stringify(body ?? {}) } : {}),
       ...(signal ? { signal } : {}),
     });
     const text = await response.text();
-    let parsed: unknown = {};
+    let parsed: Record<string, unknown> = {};
     if (text.trim().length > 0) {
       try {
-        parsed = JSON.parse(text);
+        const value = JSON.parse(text);
+        if (value && typeof value === "object") {
+          parsed = value as Record<string, unknown>;
+        } else {
+          parsed = { raw: text };
+        }
       } catch {
         parsed = { raw: text };
       }
     }
-    if (!response.ok) {
+    return { ok: response.ok, status: response.status, body: parsed };
+  }
+
+  private async requestJson(
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+    path: string,
+    body?: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const { ok, status, body: parsed } = await this.requestJsonWithStatus(method, path, body, signal);
+    if (!ok) {
       const reason =
-        parsed && typeof parsed === "object" && "error" in parsed
-          ? String((parsed as { error?: unknown }).error)
-          : `HTTP ${response.status} from ${path}`;
+        "error" in parsed && parsed.error !== undefined
+          ? String(parsed.error)
+          : `HTTP ${status} from ${path}`;
       throw new Error(reason);
     }
     return parsed;
@@ -259,7 +952,7 @@ export class EbcClient {
 
       const target = this.options.getTarget();
       const wsUrl = buildEbcWsUrl(target.host, target.port, target.apiToken);
-      const headers = buildEbcAuthHeaders(target.apiToken, false);
+      const headers = buildEbcAuthHeaders(target.apiToken, false, target.clientId);
       const connScope = this.options.scope.fork("ebc-ws");
       this.connScope = connScope;
 
@@ -267,7 +960,7 @@ export class EbcClient {
       try {
         ws = await this.options.network.connectWebSocket(
           wsUrl,
-          Object.keys(headers).length > 0 ? { headers } : undefined,
+          { headers },
           connScope,
         );
         if (!this.running || gen !== this.loopGen) {
@@ -279,8 +972,14 @@ export class EbcClient {
         attempt = 0;
         this.options.onConnectionStateChange("connected");
 
+        // Identify client_id immediately on WS open for ARCH-V3-25 multi-client lease coexistence.
+        await ws
+          .write(JSON.stringify({ type: "hello", client_id: normalizeEbcClientId(target.clientId) }))
+          .catch(() => {});
+
         // Fetch authoritative REST capabilities and state snapshots on connect.
         void this.refreshSnapshots().catch(() => {});
+        this.options.onConnected?.();
 
         while (this.running && gen === this.loopGen) {
           const raw = await ws.read();
@@ -326,12 +1025,24 @@ export class EbcClient {
       return;
     }
 
+    const topLease = parseControlLease(parsed.lease);
+    if (topLease) {
+      this.options.onLeaseChange?.(topLease);
+    }
+
+    const reasonCode = String(parsed.reason_code ?? parsed.code ?? parsed.error ?? "").trim().toUpperCase();
+    if (reasonCode === "CONTROL_LEASE_HELD") {
+      this.emitLeaseConflict("CONTROL_LEASE_HELD", topLease);
+      return;
+    }
+
     const msgType = String(parsed.type ?? "").trim().toLowerCase();
     if (msgType === "hello") {
       if (parsed.capabilities && typeof parsed.capabilities === "object") {
         this.options.onCapabilities(parsed.capabilities as EbcCapabilities);
       }
       if (parsed.state && typeof parsed.state === "object") {
+        this.notifyLeaseFromObject(parsed.state);
         this.options.onState(parsed.state as EbcState);
       }
       return;
@@ -344,19 +1055,28 @@ export class EbcClient {
             ? (parsed.state as EbcState)
             : null;
       if (stateObj) {
+        this.notifyLeaseFromObject(stateObj);
         this.options.onState(stateObj);
       }
       return;
     }
     if (msgType === "event" && typeof parsed.event === "string") {
+      const evData =
+        parsed.data && typeof parsed.data === "object"
+          ? (parsed.data as Record<string, unknown>)
+          : undefined;
+      const evLease = parseControlLease(evData?.lease);
+      if (evLease) {
+        this.options.onLeaseChange?.(evLease);
+      }
+      if (parsed.event.trim().toUpperCase() === "CONTROL_LEASE_HELD") {
+        this.emitLeaseConflict("CONTROL_LEASE_HELD", evLease ?? topLease);
+      }
       this.options.onBodyEvent({
         type: "event",
         event: parsed.event,
         ts_ms: typeof parsed.ts_ms === "number" ? parsed.ts_ms : undefined,
-        data:
-          parsed.data && typeof parsed.data === "object"
-            ? (parsed.data as Record<string, unknown>)
-            : undefined,
+        data: evData,
       });
     }
   }

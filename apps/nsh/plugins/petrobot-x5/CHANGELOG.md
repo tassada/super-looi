@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-10
+
+- 对齐 `ARCH-V3-25` 冻结具身服务契约：新增多客户端控车租约共存（默认稳定 `client_id="super-looi-deepanobot"` 透传 `X-Client-Id` 与 WS/REST 请求体）、`CONTROL_LEASE_HELD`/`409` 无崩溃提示、显式 `force_takeover` 接管与释放，并保持硬件 `ESTOP` 永不受租约门控。
+- 接入板端策略唯一真值（`GET/PUT /api/mgmt/v1/policy`）：支持四档速度（`gentle 45%` / `standard 65%` / `agile 85%` / `high 100%`，兼容旧 `slow` 别名）与 5 组 MCP 能力开关双向同步，对 V2.0 返回 `404` 的机器人自动优雅降级至本地模式。
+- 扩充洁净工具面与管理面辅助接口：新增 VIO 闭环有界步进 `petrobot_step_move`、地点读写 `petrobot_list_places`/`petrobot_save_place`/`petrobot_delete_place` 与任务取消 `petrobot_cancel_task`，继续严格禁止向 LLM 暴露 `robot_enroll_person`、裸 `drive` 与 `explore*` 建图。
+
 ## [0.2.0] - 2026-12-10
 
 - 插件名称升级为 `DeepanoBot`，新增免手输自动连接配置（自动同步底座已连 X5 地址 + 一键局域网自动发现，手动地址折叠至高级选项）。

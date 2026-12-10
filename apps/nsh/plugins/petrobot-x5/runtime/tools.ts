@@ -1,10 +1,16 @@
-import { int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type {
   PluginTaskTool,
   PluginVoiceTool,
 } from "../../../runtime/plugins/contracts.js";
 import {
   DEFAULT_ENABLED_CAPABILITIES,
+  STEP_MOVE_DIST_MAX_M,
+  STEP_MOVE_DIST_MIN_M,
+  STEP_MOVE_LATERAL_MAX_M,
+  STEP_MOVE_LATERAL_MIN_M,
+  STEP_MOVE_TTL_MAX_MS,
+  STEP_MOVE_TTL_MIN_MS,
   type DeepanoBotCapabilitiesConfig,
   type EbcActivity,
   type EbcCapabilities,
@@ -14,10 +20,17 @@ import {
 import type { EbcClient } from "./ebc-client.js";
 
 /**
- * Safe voice/MCP activities only: high-risk map-writing `explore*` modes are
- * reserved for the human-operated Map Management UI (Phase 2), never voice LLM.
+ * Safe voice/MCP activities aligned with ARCH-V3-25 (`mapless_roam` group):
+ * high-risk map-writing `explore*` modes are STRICTLY prohibited from autonomous LLM tools.
  */
-const SAFE_VOICE_ACTIVITIES: readonly EbcActivity[] = ["interact", "idle"] as const;
+export const SAFE_VOICE_ACTIVITIES: readonly EbcActivity[] = [
+  "interact",
+  "idle",
+  "roam",
+  "mapless_avoid",
+] as const;
+
+const HIGH_RISK_EXPLORE_RE = /^explore(?:$|[-_])/i;
 
 const BASE_EXPRESS_OPS: readonly EbcExpressOp[] = [
   "turn_to_bearing",
@@ -35,6 +48,7 @@ export interface PetRobotToolDeps {
   readonly getState: () => EbcState | null;
   readonly getEnabledCapabilities?: () => DeepanoBotCapabilitiesConfig;
   readonly getSpeedScale?: () => number;
+  readonly onPlacesChanged?: () => void;
 }
 
 const gotoPlaceParams = obj({
@@ -44,6 +58,21 @@ const gotoPlaceParams = obj({
   yaw: opt(num({ description: "可选目标朝向（弧度）" })),
 });
 
+const savePlaceParams = obj({
+  name: str({ description: "要标注保存的语义地点名称（例如：客厅、充电桩、猫窝）" }),
+  category: opt(str({ description: "可选地点分类（例如：room、poi、charger）" })),
+  use_current_pose: opt(
+    bool({ description: "是否使用机器人当前地图位姿（未提供 x/y 时默认为 true，需 map_pose.valid=true）" }),
+  ),
+  x: opt(num({ description: "可选指定地图 X 坐标（米）" })),
+  y: opt(num({ description: "可选指定地图 Y 坐标（米）" })),
+  yaw: opt(num({ description: "可选指定朝向（弧度）" })),
+});
+
+const deletePlaceParams = obj({
+  name: str({ description: "要删除的已保存语义地点名称" }),
+});
+
 const followPersonParams = obj({
   person_id: opt(str({ description: "已建档 ReID 人员 ID，或 'nearest' 跟随最近的人" })),
   person_name: opt(str({ description: "可选家庭成员姓名，按已建档列表自动解析" })),
@@ -51,8 +80,13 @@ const followPersonParams = obj({
 
 const setActivityParams = obj({
   activity: oneOf(SAFE_VOICE_ACTIVITIES, {
-    description: "切换安全运行态：interact（伴侣活态待命）或 idle（绝对静默停机）",
+    description:
+      "切换安全运行态：interact（伴侣活态待命）、idle（绝对静默停机）、roam（无图轻度巡游）或 mapless_avoid（无图避障）；禁止 explore* 建图",
   }),
+});
+
+const cancelTaskParams = obj({
+  reason: opt(str({ description: "可选取消原因说明" })),
 });
 
 function buildExpressParams(hasHeadGimbal: boolean) {
@@ -73,6 +107,36 @@ function buildExpressParams(hasHeadGimbal: boolean) {
           pitch_deg: opt(num({ description: "云台俯仰角（度，用于 gimbal_look）" })),
         }
       : {}),
+  });
+}
+
+function buildStepMoveParams(canStrafe: boolean) {
+  return obj({
+    dist_m: opt(
+      num({
+        minimum: STEP_MOVE_DIST_MIN_M,
+        maximum: STEP_MOVE_DIST_MAX_M,
+        description: `前后有界 VIO 闭环步进距离（米，硬范围 ${STEP_MOVE_DIST_MIN_M} ~ +${STEP_MOVE_DIST_MAX_M}）`,
+      }),
+    ),
+    ...(canStrafe
+      ? {
+          lateral_m: opt(
+            num({
+              minimum: STEP_MOVE_LATERAL_MIN_M,
+              maximum: STEP_MOVE_LATERAL_MAX_M,
+              description: `左右有界横移距离（米，硬范围 ${STEP_MOVE_LATERAL_MIN_M} ~ +${STEP_MOVE_LATERAL_MAX_M}）`,
+            }),
+          ),
+        }
+      : {}),
+    ttl_ms: opt(
+      int({
+        minimum: STEP_MOVE_TTL_MIN_MS,
+        maximum: STEP_MOVE_TTL_MAX_MS,
+        description: `步进超时上限（毫秒，硬范围 ${STEP_MOVE_TTL_MIN_MS} ~ ${STEP_MOVE_TTL_MAX_MS}）`,
+      }),
+    ),
   });
 }
 
@@ -100,13 +164,34 @@ function taskErr(error: unknown, stage: string) {
 }
 
 /**
- * Builds the 7 safe semantic LLM tools for both `taskTools` and `voiceTools`.
- * Raw `drive` velocity commands are STRICTLY excluded from all LLM tools.
+ * Builds clean ARCH-V3-25 aligned semantic LLM tools for both `taskTools` and `voiceTools`,
+ * dynamically gated by the 5 policy capability groups (`read_state`, `map_nav`, `person_follow`,
+ * `mapless_roam`, `express_motion`).
+ *
+ * Permanently forbidden from autonomous LLM tools (human management plane only):
+ * - `robot_enroll_person` / person enrollment
+ * - `robot_drive` / raw velocity drive
+ * - `explore*` / map-writing exploration
+ * - `map/reset` and `wifi/*`
  */
 export function createPetRobotTools(deps: PetRobotToolDeps): {
   readonly taskTools: readonly PluginTaskTool[];
   readonly voiceTools: readonly PluginVoiceTool[];
 } {
+  const enabled = deps.getEnabledCapabilities?.() ?? DEFAULT_ENABLED_CAPABILITIES;
+  const caps = deps.getCapabilities();
+  const hasHeadGimbal = Boolean(caps?.has_head_gimbal);
+  const canStrafe = caps?.can_strafe !== false;
+  const allowedExpressOps = hasHeadGimbal ? GIMBAL_EXPRESS_OPS : BASE_EXPRESS_OPS;
+  const expressParams = buildExpressParams(hasHeadGimbal);
+  const stepMoveParams = buildStepMoveParams(canStrafe);
+
+  const resolveSpeedScale = () => {
+    const raw = deps.getSpeedScale?.() ?? 0.65;
+    if (!Number.isFinite(raw)) return 0.65;
+    return Math.max(0.25, Math.min(1.0, raw));
+  };
+
   const execGotoPlace = async (input: Record<string, unknown>, signal?: AbortSignal) => {
     const payload: Record<string, unknown> = { intent: "goto_place" };
     if (typeof input.place === "string" && input.place.trim()) payload.place = input.place.trim();
@@ -114,6 +199,65 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
     if (typeof input.y === "number") payload.y = input.y;
     if (typeof input.yaw === "number") payload.yaw = input.yaw;
     return deps.client.sendIntent(payload, signal);
+  };
+
+  const execListPlaces = async (_input: Record<string, unknown>, signal?: AbortSignal) => {
+    const res = await deps.client.listPlaces(signal);
+    if (res.supported) {
+      return {
+        ok: res.ok,
+        places: res.places,
+        ai_furniture: res.ai_furniture,
+        keepout_enforced: false,
+      };
+    }
+    const world = deps.getCapabilities()?.world_knowledge;
+    return {
+      ok: true,
+      legacy_fallback: true,
+      places: world?.place_entries ?? (world?.places ?? []).map((name) => ({ name })),
+      ai_furniture: [],
+      keepout_enforced: false,
+    };
+  };
+
+  const execSavePlace = async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) {
+      return { ok: false, accepted: false, reason_code: "INVALID_PLACE_NAME" };
+    }
+    const hasCoords = typeof input.x === "number" && typeof input.y === "number";
+    const useCurrentPose =
+      typeof input.use_current_pose === "boolean" ? input.use_current_pose : !hasCoords;
+    const res = await deps.client.savePlace(
+      {
+        name,
+        ...(typeof input.category === "string" && input.category.trim()
+          ? { category: input.category.trim() }
+          : {}),
+        use_current_pose: useCurrentPose,
+        ...(typeof input.x === "number" ? { x: input.x } : {}),
+        ...(typeof input.y === "number" ? { y: input.y } : {}),
+        ...(typeof input.yaw === "number" ? { yaw: input.yaw } : {}),
+      },
+      signal,
+    );
+    if (res.ok === true) {
+      deps.onPlacesChanged?.();
+    }
+    return res;
+  };
+
+  const execDeletePlace = async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) {
+      return { ok: false, accepted: false, reason_code: "INVALID_PLACE_NAME" };
+    }
+    const res = await deps.client.deletePlace(name, signal);
+    if (res.ok === true) {
+      deps.onPlacesChanged?.();
+    }
+    return res;
   };
 
   const execFollowPerson = async (input: Record<string, unknown>, signal?: AbortSignal) => {
@@ -127,20 +271,18 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
     return deps.client.sendIntent(payload, signal);
   };
 
-  const enabled = deps.getEnabledCapabilities?.() ?? DEFAULT_ENABLED_CAPABILITIES;
-  const hasHeadGimbal = Boolean(deps.getCapabilities()?.has_head_gimbal);
-  const allowedExpressOps = hasHeadGimbal ? GIMBAL_EXPRESS_OPS : BASE_EXPRESS_OPS;
-  const expressParams = buildExpressParams(hasHeadGimbal);
-  const resolveSpeedScale = () => {
-    const raw = deps.getSpeedScale?.() ?? 1.0;
-    if (!Number.isFinite(raw)) return 1.0;
-    return Math.max(0.2, Math.min(1.0, raw));
-  };
-
   const execSetActivity = async (input: Record<string, unknown>, signal?: AbortSignal) => {
-    const activity = String(input.activity ?? "").trim() as EbcActivity;
+    const rawActivity = String(input.activity ?? "").trim();
+    if (HIGH_RISK_EXPLORE_RE.test(rawActivity)) {
+      return {
+        accepted: false,
+        reason_code: "MCP_HIGH_RISK_DISALLOWED",
+        activity: rawActivity,
+      };
+    }
+    const activity = rawActivity.toLowerCase() as EbcActivity;
     if (!SAFE_VOICE_ACTIVITIES.includes(activity)) {
-      return { accepted: false, reason_code: "INVALID_ACTIVITY", activity };
+      return { accepted: false, reason_code: "INVALID_ACTIVITY", activity: rawActivity };
     }
     return deps.client.sendIntent({ intent: "set_activity", activity }, signal);
   };
@@ -163,6 +305,55 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
     return deps.client.sendExpress(payload, signal);
   };
 
+  const execStepMove = async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    const distM = typeof input.dist_m === "number" ? input.dist_m : 0;
+    const lateralM = typeof input.lateral_m === "number" ? input.lateral_m : 0;
+    const ttlMs = typeof input.ttl_ms === "number" ? input.ttl_ms : 1500;
+
+    if (!Number.isFinite(distM) || !Number.isFinite(lateralM) || !Number.isFinite(ttlMs)) {
+      return { accepted: false, reason_code: "INVALID_STEP_MOVE" };
+    }
+    if (!canStrafe && lateralM !== 0) {
+      return { accepted: false, reason_code: "STRAFE_UNSUPPORTED", lateral_m: lateralM };
+    }
+    if (
+      distM < STEP_MOVE_DIST_MIN_M ||
+      distM > STEP_MOVE_DIST_MAX_M ||
+      lateralM < STEP_MOVE_LATERAL_MIN_M ||
+      lateralM > STEP_MOVE_LATERAL_MAX_M ||
+      ttlMs < STEP_MOVE_TTL_MIN_MS ||
+      ttlMs > STEP_MOVE_TTL_MAX_MS
+    ) {
+      return {
+        accepted: false,
+        reason_code: "STEP_MOVE_OUT_OF_RANGE",
+        bounds: {
+          dist_m: [STEP_MOVE_DIST_MIN_M, STEP_MOVE_DIST_MAX_M],
+          lateral_m: [STEP_MOVE_LATERAL_MIN_M, STEP_MOVE_LATERAL_MAX_M],
+          ttl_ms: [STEP_MOVE_TTL_MIN_MS, STEP_MOVE_TTL_MAX_MS],
+        },
+      };
+    }
+    if (distM === 0 && lateralM === 0) {
+      return { accepted: false, reason_code: "INVALID_STEP_MOVE" };
+    }
+
+    return deps.client.sendStepMove(
+      {
+        dist_m: distM,
+        lateral_m: lateralM,
+        ttl_ms: Math.round(ttlMs),
+        speed_scale: resolveSpeedScale(),
+      },
+      signal,
+    );
+  };
+
+  const execCancelTask = async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    const reason = typeof input.reason === "string" ? input.reason.trim() : undefined;
+    return deps.client.cancelTask(reason, signal);
+  };
+
   const execEstop = async (_input: Record<string, unknown>, signal?: AbortSignal) => {
     return deps.client.triggerEstop(signal);
   };
@@ -170,12 +361,12 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
   const execGetState = async (_input: Record<string, unknown>, signal?: AbortSignal) => {
     try {
       const liveState = await deps.client.fetchState(signal);
-      const caps = deps.getCapabilities();
+      const liveCaps = deps.getCapabilities();
       return {
         ok: true,
         state: liveState,
-        places: caps?.world_knowledge?.places ?? [],
-        persons: caps?.world_knowledge?.persons ?? [],
+        places: liveCaps?.world_knowledge?.places ?? [],
+        persons: liveCaps?.world_knowledge?.persons ?? [],
       };
     } catch (error) {
       return {
@@ -194,15 +385,34 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       enabled: enabled.mapNav,
       name: "petrobot_goto_place",
       label: "前往指定房间/地点",
-      description: "控制 DeepanoBot 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)（底图只读）。",
+      description:
+        "控制 DeepanoBot 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)（底图只读）。",
       parameters: gotoPlaceParams,
       run: execGotoPlace,
+    },
+    {
+      enabled: enabled.mapNav,
+      name: "petrobot_save_place",
+      label: "保存当前位置为语义地点",
+      description:
+        "将机器人当前有效地图位姿（map_pose.valid=true）或指定坐标保存为语义地点（归属 map_nav 策略组）。",
+      parameters: savePlaceParams,
+      run: execSavePlace,
+    },
+    {
+      enabled: enabled.mapNav,
+      name: "petrobot_delete_place",
+      label: "删除已保存语义地点",
+      description: "按名称删除已标注的语义地点（归属 map_nav 策略组）。",
+      parameters: deletePlaceParams,
+      run: execDeletePlace,
     },
     {
       enabled: enabled.maplessFollow,
       name: "petrobot_follow_person",
       label: "无图/室内跟随人",
-      description: "切换至跟随模式，跟随指定已建档家庭成员（person_id / person_name）或最近的人（nearest），支持无图场景。",
+      description:
+        "切换至跟随模式，跟随指定已建档家庭成员（person_id / person_name）或最近的人（nearest），支持无图场景。",
       parameters: followPersonParams,
       run: execFollowPerson,
     },
@@ -210,7 +420,8 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       enabled: enabled.modeSwitch,
       name: "petrobot_set_activity",
       label: "切换机器人安全运行态",
-      description: "切换 DeepanoBot 安全运行态：interact（伴侣活态待命）或 idle（绝对静默停机）。",
+      description:
+        "切换 DeepanoBot 安全运行态：interact（伴侣活态待命）、idle（绝对静默停机）、roam（无图巡游）或 mapless_avoid（无图避障）；严禁 explore* 建图。",
       parameters: setActivityParams,
       run: execSetActivity,
     },
@@ -225,10 +436,28 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       run: execExpress,
     },
     {
+      enabled: enabled.directExpress,
+      name: "petrobot_step_move",
+      label: "执行有界 VIO 闭环步进",
+      description: canStrafe
+        ? "执行受 VIO 闭环与防撞护盾保护的有界步进（dist_m ∈ [-0.15, +0.50]m，lateral_m ∈ [-0.35, +0.35]m，ttl_ms ≤ 3000ms）。"
+        : "执行受 VIO 闭环与防撞护盾保护的有界前后步进（dist_m ∈ [-0.15, +0.50]m，ttl_ms ≤ 3000ms，当前底盘不支持横移）。",
+      parameters: stepMoveParams,
+      run: execStepMove,
+    },
+    {
+      enabled: enabled.safetyStop,
+      name: "petrobot_cancel_task",
+      label: "取消当前导航或微动任务",
+      description: "立即取消正在执行的导航或伴侣微动任务并平稳停下。",
+      parameters: cancelTaskParams,
+      run: execCancelTask,
+    },
+    {
       enabled: enabled.safetyStop,
       name: "petrobot_estop",
       label: "机器人紧急停车（ESTOP）",
-      description: "立即触发底盘硬件急停（ESTOP）并终止所有运动。",
+      description: "立即触发底盘硬件急停（ESTOP）并终止所有运动（永不受控车租约门控）。",
       parameters: emptyParams,
       run: execEstop,
     },
@@ -236,9 +465,18 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       enabled: enabled.queryState,
       name: "petrobot_get_state",
       label: "查询机器人实时状态",
-      description: "查询 DeepanoBot 当前模式、安全守卫态（NORMAL/HOLD/RELOC_ONLY）、电量、障碍状态、已知地点和已建档家庭成员。",
+      description:
+        "查询 DeepanoBot 当前模式、安全守卫态（NORMAL/HOLD/RELOC_ONLY）、电量、障碍状态、已知地点和已建档家庭成员。",
       parameters: emptyParams,
       run: execGetState,
+    },
+    {
+      enabled: enabled.queryState,
+      name: "petrobot_list_places",
+      label: "列出已知语义地点",
+      description: "查询机器人地图中已标注的语义地点列表与隔离的 AI 识别家具列表。",
+      parameters: emptyParams,
+      run: execListPlaces,
     },
   ] as const;
 

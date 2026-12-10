@@ -4,7 +4,7 @@ export const PETROBOT_X5_PLUGIN_ID = "petrobot-x5";
 
 export const petrobotX5Manifest: PluginManifest = {
   id: PETROBOT_X5_PLUGIN_ID,
-  version: "0.2.0",
+  version: "0.3.0",
   minHostApiVersion: 7,
   category: "connectors",
   icon: "sparkles",

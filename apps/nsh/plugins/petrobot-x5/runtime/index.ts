@@ -10,31 +10,48 @@ import type {
 } from "../../../runtime/plugins/contracts.js";
 import {
   DEFAULT_AUTO_CONNECT,
+  DEFAULT_CLIENT_ID,
   DEFAULT_ENABLED_CAPABILITIES,
   DEFAULT_ENABLE_FACE_TRACKING,
   DEFAULT_SPEED_PRESET,
   DEFAULT_X5_HOST,
   DEFAULT_X5_PORT,
-  SPEED_PRESET_SCALES,
+  SPEED_GEAR_SCALES,
   type DeepanoBotCapabilitiesConfig,
   type DeepanoBotConnectionSource,
-  type DeepanoBotSpeedPreset,
+  type DeepanoBotSpeedGear,
+  type DeepanoBotSpeedPresetInput,
   type EbcBodyEvent,
   type EbcCapabilities,
+  type EbcControlLease,
+  type EbcLeaseConflict,
   type EbcState,
+  type EmbodiedPolicy,
+  type EmbodiedPolicyMcpGroups,
+  type EmbodiedPolicyPatch,
   type PetRobotX5Command,
   type PetRobotX5Config,
   type PetRobotX5EventLogEntry,
   type PetRobotX5State,
 } from "../contracts.js";
 import { petrobotX5Manifest } from "../manifest.js";
-import { EbcClient, type EbcFetchFn } from "./ebc-client.js";
+import {
+  EbcClient,
+  normalizeEbcClientId,
+  type EbcFetchFn,
+  type EbcLeaseResult,
+  type EbcMapStatusResult,
+  type EbcPersonsResult,
+  type EbcPlacesResult,
+  type EbcPolicyResult,
+} from "./ebc-client.js";
 import { mapBodyEventToReaction } from "./events.js";
 import { FaceMicroTurnController, type FaceMicroTurnOutcome } from "./face-tracking.js";
 import { createPetRobotTools } from "./tools.js";
 
 const STORAGE_HOST = "x5Host";
 const STORAGE_PORT = "x5Port";
+const STORAGE_CLIENT_ID = "clientId";
 const STORAGE_AUTO_CONNECT = "autoConnect";
 const STORAGE_SPEED_PRESET = "speedPreset";
 const STORAGE_ENABLE_FACE_TRACKING = "enableFaceTracking";
@@ -75,8 +92,16 @@ function parseBoolean(raw: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
-function parseSpeedPreset(raw: unknown, fallback: DeepanoBotSpeedPreset = DEFAULT_SPEED_PRESET): DeepanoBotSpeedPreset {
-  if (raw === "slow" || raw === "standard" || raw === "high") return raw;
+/** Normalize speed preset / speed gear input (mapping legacy `"slow"` to `"gentle"`). */
+export function parseSpeedPreset(
+  raw: unknown,
+  fallback: DeepanoBotSpeedGear = DEFAULT_SPEED_PRESET,
+): DeepanoBotSpeedGear {
+  const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (clean === "gentle" || clean === "slow") return "gentle";
+  if (clean === "standard") return "standard";
+  if (clean === "agile") return "agile";
+  if (clean === "high") return "high";
   return fallback;
 }
 
@@ -101,9 +126,44 @@ function parseEnabledCapabilities(raw: unknown): DeepanoBotCapabilitiesConfig {
   };
 }
 
-function readStoredConfig(storage: PluginStorage, hasApiToken = false): PetRobotX5Config {
+/** Map DeepanoBot capability flags to ARCH-V3-25 board 5-group MCP policy flags (`read_state` locked true). */
+export function mapCapabilitiesToMcpGroups(
+  caps: DeepanoBotCapabilitiesConfig,
+): EmbodiedPolicyMcpGroups {
+  return {
+    read_state: true,
+    map_nav: Boolean(caps.mapNav),
+    person_follow: Boolean(caps.maplessFollow),
+    mapless_roam: Boolean(caps.modeSwitch),
+    express_motion: Boolean(caps.directExpress),
+  };
+}
+
+/** Apply ARCH-V3-25 board 5-group MCP policy flags onto DeepanoBot capability config. */
+export function applyPolicyMcpGroupsToCapabilities(
+  prev: DeepanoBotCapabilitiesConfig,
+  groups?: Partial<EmbodiedPolicyMcpGroups>,
+): DeepanoBotCapabilitiesConfig {
+  if (!groups) return prev;
+  return {
+    queryState: groups.read_state !== undefined ? true : prev.queryState,
+    safetyStop: groups.read_state !== undefined ? true : prev.safetyStop,
+    directExpress: groups.express_motion ?? prev.directExpress,
+    modeSwitch: groups.mapless_roam ?? prev.modeSwitch,
+    mapNav: groups.map_nav ?? prev.mapNav,
+    maplessFollow: groups.person_follow ?? prev.maplessFollow,
+    somaticEvents: prev.somaticEvents,
+  };
+}
+
+function readStoredConfig(
+  storage: PluginStorage,
+  hasApiToken = false,
+  defaultClientId = DEFAULT_CLIENT_ID,
+): PetRobotX5Config {
   const host = String(storage.get<string>(STORAGE_HOST) ?? DEFAULT_X5_HOST).trim() || DEFAULT_X5_HOST;
   const port = parsePort(storage.get<number | string>(STORAGE_PORT), DEFAULT_X5_PORT);
+  const clientId = normalizeEbcClientId(storage.get<string>(STORAGE_CLIENT_ID) ?? defaultClientId);
   const autoConnect = parseBoolean(storage.get<boolean | string>(STORAGE_AUTO_CONNECT), DEFAULT_AUTO_CONNECT);
   const speedPreset = parseSpeedPreset(storage.get<string>(STORAGE_SPEED_PRESET), DEFAULT_SPEED_PRESET);
   const enableFaceTracking = parseBoolean(
@@ -114,6 +174,7 @@ function readStoredConfig(storage: PluginStorage, hasApiToken = false): PetRobot
   return {
     x5Host: host,
     x5Port: port,
+    clientId,
     hasApiToken,
     autoConnect,
     speedPreset,
@@ -139,6 +200,9 @@ export function buildRobotContextSummary(state: PetRobotX5State): string {
       : "未知";
   const estopTag = rState?.estop ? " | ESTOP=ON" : "";
   const blockerTag = rState?.blocker ? ` | 阻断=${rState.blocker}` : "";
+  const leaseConflictTag = state.leaseConflict
+    ? ` | 控车租约冲突(持有人=${state.leaseConflict.holder_client_id || "其他端"})`
+    : "";
 
   const placesText = places.length > 0 ? places.join("、") : "暂无已标注地点";
   const personsText =
@@ -148,15 +212,15 @@ export function buildRobotContextSummary(state: PetRobotX5State): string {
 
   const activeCaps: string[] = [];
   if (cfg.enabledCapabilities.queryState) activeCaps.push("状态查询");
-  if (cfg.enabledCapabilities.safetyStop) activeCaps.push("急停");
-  if (cfg.enabledCapabilities.directExpress) activeCaps.push("伴侣微动作");
-  if (cfg.enabledCapabilities.modeSwitch) activeCaps.push("安全切态");
-  if (cfg.enabledCapabilities.mapNav) activeCaps.push("地图导航");
-  if (cfg.enabledCapabilities.maplessFollow) activeCaps.push("无图跟人");
+  if (cfg.enabledCapabilities.safetyStop) activeCaps.push("急停/取消任务");
+  if (cfg.enabledCapabilities.directExpress) activeCaps.push("伴侣微动作/步进");
+  if (cfg.enabledCapabilities.modeSwitch) activeCaps.push("无图巡游/切态");
+  if (cfg.enabledCapabilities.mapNav) activeCaps.push("地图导航/地点管理");
+  if (cfg.enabledCapabilities.maplessFollow) activeCaps.push("人物跟随");
 
   return [
-    `[DeepanoBot] 连接=${state.connectionState} (${hostLabel}) | 速度档位=${cfg.speedPreset}`,
-    `模式=${mode} | 安全态=${guard} | 电量=${battery}${estopTag}${blockerTag}`,
+    `[DeepanoBot] 连接=${state.connectionState} (${hostLabel}) | 速度档位=${cfg.speedPreset} | client_id=${cfg.clientId}`,
+    `模式=${mode} | 安全态=${guard} | 电量=${battery}${estopTag}${blockerTag}${leaseConflictTag}`,
     `已启用MCP能力: ${activeCaps.length > 0 ? activeCaps.join("、") : "无"}`,
     `已知地点(places): ${placesText}`,
     `已建档家庭成员(persons): ${personsText}`,
@@ -167,21 +231,28 @@ export interface PetRobotX5PluginOptions {
   readonly fetchFn?: EbcFetchFn;
   readonly now?: () => number;
   readonly reconnectDelaysMs?: readonly number[];
+  readonly clientId?: string;
 }
 
 export function petrobotX5Definition(
   options?: PetRobotX5PluginOptions,
 ): PluginDefinition<PetRobotX5State, PetRobotX5Command> {
+  const defaultClientId = normalizeEbcClientId(options?.clientId);
   return {
     manifest: petrobotX5Manifest,
     initialState: (storage) => ({
-      config: readStoredConfig(storage, false),
+      config: readStoredConfig(storage, false, defaultClientId),
       connectionState: "disconnected",
       connectionSource: parseConnectionSource(storage.get<string>(STORAGE_CONNECTION_SOURCE)),
       scanning: false,
       discoveredRobots: [],
       capabilities: null,
       robotState: null,
+      controlLease: null,
+      leaseConflict: null,
+      robotPolicy: null,
+      policySyncStatus: "unknown",
+      mapStatus: null,
       lastEvent: null,
       recentEvents: [],
       lastFaceTurnAtMs: null,
@@ -204,12 +275,24 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
   private faceLease: FaceLease | null = null;
   private visionSub: { readonly previewSessionId: string; close(): void } | null = null;
   private lastKnownHasGimbal = false;
+  private lastKnownCanStrafe = true;
 
   constructor(
     private readonly ctx: PluginContext<PetRobotX5State>,
     options: PetRobotX5PluginOptions = {},
   ) {
     this.now = options.now ?? (() => Date.now());
+
+    // Apply explicit option clientId if no custom clientId was stored yet.
+    if (options.clientId && !ctx.storage.get<string>(STORAGE_CLIENT_ID)) {
+      const normalized = normalizeEbcClientId(options.clientId);
+      if (ctx.getState().config.clientId !== normalized) {
+        ctx.setState((prev) => ({
+          ...prev,
+          config: { ...prev.config, clientId: normalized },
+        }));
+      }
+    }
 
     // Sync initial secret presence flag without exposing token text in state.
     const existingToken = this.readApiToken();
@@ -223,11 +306,13 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     this.client = new EbcClient({
       scope: ctx.scope,
       network: ctx.network,
+      now: this.now,
       getTarget: () => {
         const cfg = this.ctx.getState().config;
         return {
           host: cfg.x5Host,
           port: cfg.x5Port,
+          clientId: cfg.clientId,
           apiToken: this.readApiToken() || this.syncedBodyToken || undefined,
         };
       },
@@ -243,16 +328,22 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
           this.ctx.setLastError(undefined);
         }
       },
+      onConnected: () => {
+        void this.syncPolicyFromRobot().catch(() => {});
+      },
       onCapabilities: (capabilities) => {
         const nextHasGimbal = Boolean(capabilities.has_head_gimbal);
-        const gimbalChanged = nextHasGimbal !== this.lastKnownHasGimbal;
+        const nextCanStrafe = capabilities.can_strafe !== false;
+        const schemaChanged =
+          nextHasGimbal !== this.lastKnownHasGimbal || nextCanStrafe !== this.lastKnownCanStrafe;
         this.lastKnownHasGimbal = nextHasGimbal;
+        this.lastKnownCanStrafe = nextCanStrafe;
         this.ctx.setState((prev) => {
           const next: PetRobotX5State = { ...prev, capabilities };
           this.contextSlice?.updateSummary(buildRobotContextSummary(next));
           return next;
         });
-        if (gimbalChanged) {
+        if (schemaChanged) {
           this.refreshAiContribution();
         }
       },
@@ -262,6 +353,12 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
           this.contextSlice?.updateSummary(buildRobotContextSummary(next));
           return next;
         });
+      },
+      onLeaseChange: (lease) => {
+        this.applyLeaseState(lease);
+      },
+      onLeaseConflict: (conflict) => {
+        this.applyLeaseConflict(conflict);
       },
       onBodyEvent: (event) => {
         void this.handleBodyEvent(event);
@@ -348,13 +445,183 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     }
   }
 
+  /** Pull authoritative on-board policy SSOT (`GET /api/mgmt/v1/policy`), degrading gracefully on V2.0 HTTP 404. */
+  public async syncPolicyFromRobot(signal?: AbortSignal): Promise<EbcPolicyResult> {
+    const res = await this.client.fetchPolicy(signal);
+    if (!res.supported || !res.policy) {
+      this.ctx.setState((prev) => {
+        if (prev.policySyncStatus === "legacy_local") return prev;
+        const next: PetRobotX5State = {
+          ...prev,
+          policySyncStatus: "legacy_local",
+        };
+        this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+        return next;
+      });
+      return res;
+    }
+
+    this.applyRobotPolicySnapshot(res.policy);
+    return res;
+  }
+
+  /** Push DeepanoBot speed gear & 5-group MCP capability flags to on-board policy SSOT (`PUT /api/mgmt/v1/policy`). */
+  public async pushPolicyToRobot(
+    patch?: EmbodiedPolicyPatch,
+    signal?: AbortSignal,
+  ): Promise<EbcPolicyResult> {
+    const cfg = this.ctx.getState().config;
+    const speedGear = patch?.speed_gear ?? cfg.speedPreset;
+    const speedScale = patch?.speed_scale ?? SPEED_GEAR_SCALES[speedGear];
+    const mcpGroups: EmbodiedPolicyMcpGroups = {
+      ...mapCapabilitiesToMcpGroups(cfg.enabledCapabilities),
+      ...(patch?.mcp_groups ?? {}),
+      read_state: true,
+    };
+
+    const res = await this.client.updatePolicy(
+      {
+        speed_gear: speedGear,
+        speed_scale: speedScale,
+        ...(patch?.wake_auto_turn_enabled !== undefined
+          ? { wake_auto_turn_enabled: patch.wake_auto_turn_enabled }
+          : {}),
+        mcp_groups: mcpGroups,
+      },
+      signal,
+    );
+
+    if (!res.supported || !res.policy) {
+      this.ctx.setState((prev) => ({
+        ...prev,
+        policySyncStatus: "legacy_local",
+      }));
+      return res;
+    }
+
+    this.applyRobotPolicySnapshot(res.policy);
+    return res;
+  }
+
+  /** Acquire or explicitly preempt (`forceTakeover: true`) the ARCH-V3-25 multi-client control lease. */
+  public async acquireControlLease(
+    options: {
+      readonly forceTakeover?: boolean;
+      readonly ttlSec?: number;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<EbcLeaseResult> {
+    const res = await this.client.acquireLease(options);
+    if (res.ok) {
+      this.ctx.setState((prev) => {
+        const next: PetRobotX5State = {
+          ...prev,
+          controlLease: res.lease ?? prev.controlLease,
+          leaseConflict: null,
+        };
+        this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+        return next;
+      });
+    }
+    return res;
+  }
+
+  /** Release the ARCH-V3-25 multi-client control lease. */
+  public async releaseControlLease(
+    options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
+  ): Promise<EbcLeaseResult> {
+    const res = await this.client.releaseLease(options);
+    if (res.ok) {
+      this.ctx.setState((prev) => {
+        const next: PetRobotX5State = {
+          ...prev,
+          controlLease: res.lease ?? prev.controlLease,
+          leaseConflict: null,
+        };
+        this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+        return next;
+      });
+    }
+    return res;
+  }
+
+  /** Query map status from human management plane (`GET /api/mgmt/v1/map/status`). */
+  public async fetchMapStatus(signal?: AbortSignal): Promise<EbcMapStatusResult> {
+    const res = await this.client.getMapStatus(signal);
+    if (res.supported && res.mapStatus) {
+      this.ctx.setState((prev) => ({
+        ...prev,
+        mapStatus: res.mapStatus,
+      }));
+    }
+    return res;
+  }
+
+  /** Query semantic places from management plane (`GET /api/mgmt/v1/places`) and sync knowledge cache. */
+  public async fetchPlaces(signal?: AbortSignal): Promise<EbcPlacesResult> {
+    const res = await this.client.listPlaces(signal);
+    if (res.supported) {
+      const names = res.places.map((p) => p.name).filter(Boolean);
+      this.ctx.setState((prev) => {
+        const prevCaps = prev.capabilities ?? {};
+        const nextCaps: EbcCapabilities = {
+          ...prevCaps,
+          world_knowledge: {
+            places: names,
+            place_entries: res.places,
+            persons: prevCaps.world_knowledge?.persons ?? [],
+          },
+        };
+        const next: PetRobotX5State = { ...prev, capabilities: nextCaps };
+        this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+        return next;
+      });
+    }
+    return res;
+  }
+
+  /** Query enrolled persons from management plane (`GET /api/mgmt/v1/persons`) and sync knowledge cache. */
+  public async fetchPersons(signal?: AbortSignal): Promise<EbcPersonsResult> {
+    const res = await this.client.listPersons(signal);
+    if (res.supported) {
+      this.ctx.setState((prev) => {
+        const prevCaps = prev.capabilities ?? {};
+        const nextCaps: EbcCapabilities = {
+          ...prevCaps,
+          world_knowledge: {
+            places: prevCaps.world_knowledge?.places ?? [],
+            ...(prevCaps.world_knowledge?.place_entries
+              ? { place_entries: prevCaps.world_knowledge.place_entries }
+              : {}),
+            persons: res.persons,
+          },
+        };
+        const next: PetRobotX5State = { ...prev, capabilities: nextCaps };
+        this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+        return next;
+      });
+    }
+    return res;
+  }
+
+  /** Refresh management plane snapshots (`map/status`, `places`, `persons`, `lease`) gracefully. */
+  public async refreshManagementSnapshots(signal?: AbortSignal): Promise<void> {
+    await Promise.allSettled([
+      this.fetchMapStatus(signal),
+      this.fetchPlaces(signal),
+      this.fetchPersons(signal),
+      this.client.getLease(signal),
+    ]);
+  }
+
   public async configure(values: Record<string, string>): Promise<void> {
     const patch: {
       x5Host?: string;
       x5Port?: number;
+      clientId?: string;
       apiToken?: string;
       autoConnect?: boolean;
-      speedPreset?: DeepanoBotSpeedPreset;
+      speedPreset?: DeepanoBotSpeedGear;
       enableFaceTracking?: boolean;
     } = {};
     if (typeof values.x5Host === "string" && values.x5Host.trim()) {
@@ -363,14 +630,20 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     if (typeof values.x5Port === "string" && values.x5Port.trim()) {
       patch.x5Port = parsePort(values.x5Port, this.ctx.getState().config.x5Port);
     }
+    if (typeof values.clientId === "string" && values.clientId.trim()) {
+      patch.clientId = normalizeEbcClientId(values.clientId);
+    }
     if (typeof values.apiToken === "string") {
       patch.apiToken = values.apiToken;
     }
     if (typeof values.autoConnect === "string") {
       patch.autoConnect = parseBoolean(values.autoConnect, this.ctx.getState().config.autoConnect);
     }
-    if (typeof values.speedPreset === "string") {
-      patch.speedPreset = parseSpeedPreset(values.speedPreset, this.ctx.getState().config.speedPreset);
+    if (typeof values.speedPreset === "string" || typeof values.speedGear === "string") {
+      patch.speedPreset = parseSpeedPreset(
+        values.speedGear ?? values.speedPreset,
+        this.ctx.getState().config.speedPreset,
+      );
     }
     if (typeof values.enableFaceTracking === "string") {
       patch.enableFaceTracking = parseBoolean(
@@ -398,6 +671,21 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "update_capabilities":
         await this.applyCapabilitiesUpdate(command.patch);
         return this.ctx.getState();
+      case "sync_policy":
+        await this.syncPolicyFromRobot();
+        return this.ctx.getState();
+      case "push_policy":
+        await this.pushPolicyToRobot();
+        return this.ctx.getState();
+      case "acquire_lease":
+        await this.acquireControlLease({
+          forceTakeover: command.forceTakeover,
+          ttlSec: command.ttlSec,
+        });
+        return this.ctx.getState();
+      case "release_lease":
+        await this.releaseControlLease({ force: command.force });
+        return this.ctx.getState();
       case "auto_discover":
         await this.autoDiscoverAndConnect();
         return this.ctx.getState();
@@ -407,17 +695,70 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
           "auto_scan",
         );
         return this.ctx.getState();
-      case "enroll_person": {
-        const displayName = command.displayName.trim();
-        if (displayName) {
-          await this.client.sendIntent({
-            intent: "enroll_person",
-            display_name: displayName,
+      case "save_place": {
+        const name = command.name.trim();
+        if (name) {
+          await this.client.savePlace({
+            name,
+            category: command.category,
+            use_current_pose:
+              command.useCurrentPose ?? (command.x === undefined && command.y === undefined),
+            x: command.x,
+            y: command.y,
+            yaw: command.yaw,
           });
+          await this.fetchPlaces().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
         return this.ctx.getState();
       }
+      case "delete_place": {
+        const name = command.name.trim();
+        if (name) {
+          await this.client.deletePlace(name);
+          await this.fetchPlaces().catch(() => {});
+          await this.client.refreshSnapshots().catch(() => {});
+        }
+        return this.ctx.getState();
+      }
+      case "enroll_person": {
+        const displayName = command.displayName.trim();
+        if (displayName) {
+          await this.client.enrollPerson({
+            display_name: displayName,
+            person_id: command.personId,
+            append: command.append,
+          });
+          await this.fetchPersons().catch(() => {});
+          await this.client.refreshSnapshots().catch(() => {});
+        }
+        return this.ctx.getState();
+      }
+      case "rename_person": {
+        const personId = command.personId.trim();
+        const name = command.name.trim();
+        if (personId && name) {
+          await this.client.renamePerson(personId, name);
+          await this.fetchPersons().catch(() => {});
+          await this.client.refreshSnapshots().catch(() => {});
+        }
+        return this.ctx.getState();
+      }
+      case "delete_person": {
+        const personId = command.personId.trim();
+        if (personId) {
+          await this.client.deletePerson(personId);
+          await this.fetchPersons().catch(() => {});
+          await this.client.refreshSnapshots().catch(() => {});
+        }
+        return this.ctx.getState();
+      }
+      case "cancel_task":
+        await this.client.cancelTask(command.reason);
+        return this.ctx.getState();
+      case "refresh_management":
+        await this.refreshManagementSnapshots();
+        return this.ctx.getState();
       case "reconnect":
         if (this.ctx.getState().config.autoConnect) {
           this.syncEndpointFromBody(false);
@@ -426,6 +767,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
         return this.ctx.getState();
       case "refresh_state":
         await this.client.refreshSnapshots();
+        await this.syncPolicyFromRobot().catch(() => {});
         return this.ctx.getState();
       case "estop":
         await this.client.triggerEstop();
@@ -441,7 +783,72 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
   }
 
   private currentSpeedScale(): number {
-    return SPEED_PRESET_SCALES[this.ctx.getState().config.speedPreset] ?? 0.7;
+    const state = this.ctx.getState();
+    const gear = state.config.speedPreset;
+    if (
+      state.policySyncStatus === "synced" &&
+      state.robotPolicy &&
+      state.robotPolicy.speed_gear === gear &&
+      Number.isFinite(state.robotPolicy.speed_scale)
+    ) {
+      return Math.max(0.25, Math.min(1.0, state.robotPolicy.speed_scale));
+    }
+    return SPEED_GEAR_SCALES[gear] ?? 0.65;
+  }
+
+  private applyRobotPolicySnapshot(policy: EmbodiedPolicy): void {
+    const prevCfg = this.ctx.getState().config;
+    const nextSpeedPreset = parseSpeedPreset(policy.speed_gear, prevCfg.speedPreset);
+    const nextCaps = applyPolicyMcpGroupsToCapabilities(
+      prevCfg.enabledCapabilities,
+      policy.mcp_groups,
+    );
+
+    this.ctx.storage.set(STORAGE_SPEED_PRESET, nextSpeedPreset);
+    this.ctx.storage.set(STORAGE_ENABLED_CAPABILITIES, nextCaps);
+
+    this.ctx.setState((prev) => {
+      const next: PetRobotX5State = {
+        ...prev,
+        robotPolicy: policy,
+        policySyncStatus: "synced",
+        config: {
+          ...prev.config,
+          speedPreset: nextSpeedPreset,
+          enabledCapabilities: nextCaps,
+        },
+      };
+      this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+      return next;
+    });
+    this.refreshAiContribution();
+  }
+
+  private applyLeaseState(lease: EbcControlLease | null): void {
+    const myClientId = this.ctx.getState().config.clientId;
+    this.ctx.setState((prev) => {
+      const clearConflict =
+        !lease || !lease.active || lease.holder_client_id === myClientId;
+      const next: PetRobotX5State = {
+        ...prev,
+        controlLease: lease,
+        leaseConflict: clearConflict ? null : prev.leaseConflict,
+      };
+      this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+      return next;
+    });
+  }
+
+  private applyLeaseConflict(conflict: EbcLeaseConflict): void {
+    this.ctx.setState((prev) => {
+      const next: PetRobotX5State = {
+        ...prev,
+        controlLease: conflict.lease ?? prev.controlLease,
+        leaseConflict: conflict,
+      };
+      this.contextSlice?.updateSummary(buildRobotContextSummary(next));
+      return next;
+    });
   }
 
   private refreshAiContribution(): void {
@@ -456,6 +863,10 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       getState: () => this.ctx.getState().robotState,
       getEnabledCapabilities: () => this.ctx.getState().config.enabledCapabilities,
       getSpeedScale: () => this.currentSpeedScale(),
+      onPlacesChanged: () => {
+        void this.fetchPlaces().catch(() => {});
+        void this.client.refreshSnapshots().catch(() => {});
+      },
     });
     this.aiContributionDispose = this.ctx.ai.useContribution(
       {
@@ -711,15 +1122,18 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       return next;
     });
     this.refreshAiContribution();
+    await this.pushPolicyToRobot().catch(() => {});
   }
 
   private async applyConfigUpdate(
     patch: {
       readonly x5Host?: string;
       readonly x5Port?: number;
+      readonly clientId?: string;
       readonly apiToken?: string;
       readonly autoConnect?: boolean;
-      readonly speedPreset?: DeepanoBotSpeedPreset;
+      readonly speedPreset?: DeepanoBotSpeedPresetInput;
+      readonly speedGear?: DeepanoBotSpeedGear;
       readonly enableFaceTracking?: boolean;
     },
     sourceOverride?: DeepanoBotConnectionSource,
@@ -730,11 +1144,14 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       patch.x5Host !== undefined ? patch.x5Host.trim() || DEFAULT_X5_HOST : prevCfg.x5Host;
     const nextPort =
       patch.x5Port !== undefined ? parsePort(patch.x5Port, prevCfg.x5Port) : prevCfg.x5Port;
+    const nextClientId =
+      patch.clientId !== undefined ? normalizeEbcClientId(patch.clientId) : prevCfg.clientId;
     const nextAutoConnect =
       patch.autoConnect !== undefined ? Boolean(patch.autoConnect) : prevCfg.autoConnect;
+    const speedInput = patch.speedGear ?? patch.speedPreset;
     const nextSpeedPreset =
-      patch.speedPreset !== undefined
-        ? parseSpeedPreset(patch.speedPreset, prevCfg.speedPreset)
+      speedInput !== undefined
+        ? parseSpeedPreset(speedInput, prevCfg.speedPreset)
         : prevCfg.speedPreset;
     const nextEnableFace =
       patch.enableFaceTracking !== undefined
@@ -748,6 +1165,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
 
     this.ctx.storage.set(STORAGE_HOST, nextHost);
     this.ctx.storage.set(STORAGE_PORT, nextPort);
+    this.ctx.storage.set(STORAGE_CLIENT_ID, nextClientId);
     this.ctx.storage.set(STORAGE_AUTO_CONNECT, nextAutoConnect);
     this.ctx.storage.set(STORAGE_SPEED_PRESET, nextSpeedPreset);
     this.ctx.storage.set(STORAGE_ENABLE_FACE_TRACKING, nextEnableFace);
@@ -756,6 +1174,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     const nextConfig: PetRobotX5Config = {
       x5Host: nextHost,
       x5Port: nextPort,
+      clientId: nextClientId,
       hasApiToken: nextHasToken,
       autoConnect: nextAutoConnect,
       speedPreset: nextSpeedPreset,
@@ -766,7 +1185,9 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     const endpointChanged =
       nextHost !== prevCfg.x5Host ||
       nextPort !== prevCfg.x5Port ||
+      nextClientId !== prevCfg.clientId ||
       patch.apiToken !== undefined;
+    const speedChanged = nextSpeedPreset !== prevCfg.speedPreset;
 
     this.ctx.setState((prev) => {
       const next: PetRobotX5State = {
@@ -781,6 +1202,8 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     await this.syncVisionSubscription();
     if (endpointChanged) {
       await this.client.reconnect();
+    } else if (speedChanged) {
+      await this.pushPolicyToRobot().catch(() => {});
     }
   }
 }

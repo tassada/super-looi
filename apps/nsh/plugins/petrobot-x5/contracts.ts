@@ -1,16 +1,37 @@
 export const DEFAULT_X5_HOST = "192.168.43.100";
 export const DEFAULT_X5_PORT = 18095;
+export const DEFAULT_CLIENT_ID = "super-looi-deepanobot";
 export const DEFAULT_AUTO_CONNECT = true;
 export const DEFAULT_ENABLE_FACE_TRACKING = true;
-export const DEFAULT_SPEED_PRESET: DeepanoBotSpeedPreset = "standard";
+export const DEFAULT_SPEED_PRESET: DeepanoBotSpeedGear = "standard";
 
-export type DeepanoBotSpeedPreset = "slow" | "standard" | "high";
+/** ARCH-V3-25 canonical 4-gear human speed presets. */
+export type DeepanoBotSpeedGear = "gentle" | "standard" | "agile" | "high";
+export type DeepanoBotSpeedPreset = DeepanoBotSpeedGear;
+/** Accepts canonical ARCH-V3-25 gears plus legacy `"slow"` (normalized to `"gentle"`). */
+export type DeepanoBotSpeedPresetInput = DeepanoBotSpeedGear | "slow";
 
-export const SPEED_PRESET_SCALES: Record<DeepanoBotSpeedPreset, number> = {
-  slow: 0.4,
-  standard: 0.7,
+export const SPEED_GEAR_SCALES: Record<DeepanoBotSpeedGear, number> = {
+  gentle: 0.45,
+  standard: 0.65,
+  agile: 0.85,
   high: 1.0,
 };
+
+export const SPEED_PRESET_SCALES: Record<DeepanoBotSpeedGear, number> & { readonly slow: number } = {
+  gentle: 0.45,
+  slow: 0.45,
+  standard: 0.65,
+  agile: 0.85,
+  high: 1.0,
+};
+
+export const STEP_MOVE_DIST_MIN_M = -0.15;
+export const STEP_MOVE_DIST_MAX_M = 0.5;
+export const STEP_MOVE_LATERAL_MIN_M = -0.35;
+export const STEP_MOVE_LATERAL_MAX_M = 0.35;
+export const STEP_MOVE_TTL_MIN_MS = 250;
+export const STEP_MOVE_TTL_MAX_MS = 3000;
 
 export type DeepanoBotConnectionSource = "body_sync" | "auto_scan" | "manual";
 
@@ -66,6 +87,7 @@ export type EbcActivity =
   | "explore_reimpl"
   | "explore_exhaustive"
   | "roam"
+  | "mapless_avoid"
   | "idle";
 
 export type EbcExpressOp =
@@ -89,18 +111,106 @@ export type EbcBodyEventType =
   | "VITALS_LOW_BATTERY";
 
 export interface EbcPlaceEntry {
-  readonly id: string;
+  readonly id?: string;
   readonly name: string;
   readonly type?: string;
+  readonly category?: string;
   readonly x: number;
   readonly y: number;
   readonly yaw: number;
+}
+
+export interface EbcFurnitureEntry {
+  readonly id?: string;
+  readonly name: string;
+  readonly category?: string;
+  readonly x?: number;
+  readonly y?: number;
 }
 
 export interface EbcPersonEntry {
   readonly id: string;
   readonly name: string;
   readonly anchor_count?: number;
+}
+
+export interface EbcControlLease {
+  readonly active: boolean;
+  readonly holder_client_id: string;
+  readonly acquired_at?: number | null;
+  readonly remaining_sec?: number;
+  readonly ttl_sec?: number;
+}
+
+export interface EbcLeaseConflict {
+  readonly reason_code: string;
+  readonly holder_client_id: string;
+  readonly lease: EbcControlLease | null;
+  readonly status?: number;
+  readonly atMs: number;
+}
+
+export interface EmbodiedPolicyMcpGroups {
+  readonly read_state: boolean;
+  readonly map_nav: boolean;
+  readonly person_follow: boolean;
+  readonly mapless_roam: boolean;
+  readonly express_motion: boolean;
+}
+
+export interface EmbodiedPolicy {
+  readonly schema_version?: number;
+  readonly updated_at?: string | number | null;
+  readonly speed_gear: DeepanoBotSpeedGear;
+  readonly speed_scale: number;
+  readonly wake_auto_turn_enabled?: boolean;
+  readonly keepout_enforced?: boolean;
+  readonly mcp_groups: EmbodiedPolicyMcpGroups;
+}
+
+export interface EmbodiedPolicyPatch {
+  readonly speed_gear?: DeepanoBotSpeedGear;
+  readonly speed_scale?: number;
+  readonly wake_auto_turn_enabled?: boolean;
+  readonly mcp_groups?: Partial<EmbodiedPolicyMcpGroups>;
+}
+
+export type PolicySyncStatus = "unknown" | "synced" | "legacy_local";
+
+export interface EbcMapPose {
+  readonly x?: number;
+  readonly y?: number;
+  readonly yaw?: number;
+  readonly valid?: boolean;
+}
+
+export interface EbcMapStatus {
+  readonly ok?: boolean;
+  readonly active_mode?: string;
+  readonly guard_state?: string;
+  readonly slam_intent?: string;
+  readonly map_pose?: EbcMapPose;
+  readonly db_exists?: boolean;
+  readonly db_fingerprint?: string;
+  readonly keepout_enforced?: boolean;
+  readonly places_count?: number;
+  readonly ai_furniture_count?: number;
+}
+
+export interface EbcPlacesResponse {
+  readonly ok: boolean;
+  readonly places: readonly EbcPlaceEntry[];
+  readonly ai_furniture: readonly EbcFurnitureEntry[];
+  readonly keepout_enforced: boolean;
+  readonly legacy_fallback?: boolean;
+}
+
+export interface EbcTaskRecord {
+  readonly task_id?: string;
+  readonly kind?: string;
+  readonly status?: string;
+  readonly detail?: string;
+  readonly [key: string]: unknown;
 }
 
 export interface EbcWorldKnowledge {
@@ -157,8 +267,14 @@ export interface EbcState {
   readonly blocker?: string;
   readonly blocker_label?: string;
   readonly brake_events_count?: number;
+  readonly vio_x?: number;
+  readonly vio_y?: number;
   readonly vio_yaw?: number;
   readonly vio_yaw_valid?: boolean;
+  readonly map_pose?: EbcMapPose;
+  readonly lease?: EbcControlLease | null;
+  readonly active_task?: EbcTaskRecord | null;
+  readonly keepout_enforced?: boolean;
   readonly person_locked?: boolean;
   readonly person_id?: string;
   readonly person_name?: string;
@@ -176,9 +292,10 @@ export interface EbcBodyEvent {
 export interface PetRobotX5Config {
   readonly x5Host: string;
   readonly x5Port: number;
+  readonly clientId: string;
   readonly hasApiToken: boolean;
   readonly autoConnect: boolean;
-  readonly speedPreset: DeepanoBotSpeedPreset;
+  readonly speedPreset: DeepanoBotSpeedGear;
   readonly enableFaceTracking: boolean;
   readonly enabledCapabilities: DeepanoBotCapabilitiesConfig;
 }
@@ -198,6 +315,11 @@ export interface PetRobotX5State {
   readonly discoveredRobots: readonly DeepanoBotDiscoveredRobot[];
   readonly capabilities: EbcCapabilities | null;
   readonly robotState: EbcState | null;
+  readonly controlLease: EbcControlLease | null;
+  readonly leaseConflict: EbcLeaseConflict | null;
+  readonly robotPolicy: EmbodiedPolicy | null;
+  readonly policySyncStatus: PolicySyncStatus;
+  readonly mapStatus: EbcMapStatus | null;
   readonly lastEvent: PetRobotX5EventLogEntry | null;
   readonly recentEvents: readonly PetRobotX5EventLogEntry[];
   readonly lastFaceTurnAtMs: number | null;
@@ -208,14 +330,27 @@ export type PetRobotX5Command =
       readonly type: "update_config";
       readonly x5Host?: string;
       readonly x5Port?: number;
+      readonly clientId?: string;
       readonly apiToken?: string;
       readonly autoConnect?: boolean;
-      readonly speedPreset?: DeepanoBotSpeedPreset;
+      readonly speedPreset?: DeepanoBotSpeedPresetInput;
+      readonly speedGear?: DeepanoBotSpeedGear;
       readonly enableFaceTracking?: boolean;
     }
   | {
       readonly type: "update_capabilities";
       readonly patch: Partial<DeepanoBotCapabilitiesConfig>;
+    }
+  | { readonly type: "sync_policy" }
+  | { readonly type: "push_policy" }
+  | {
+      readonly type: "acquire_lease";
+      readonly forceTakeover?: boolean;
+      readonly ttlSec?: number;
+    }
+  | {
+      readonly type: "release_lease";
+      readonly force?: boolean;
     }
   | { readonly type: "auto_discover" }
   | {
@@ -224,9 +359,38 @@ export type PetRobotX5Command =
       readonly port: number;
     }
   | {
+      readonly type: "save_place";
+      readonly name: string;
+      readonly category?: string;
+      readonly useCurrentPose?: boolean;
+      readonly x?: number;
+      readonly y?: number;
+      readonly yaw?: number;
+    }
+  | {
+      readonly type: "delete_place";
+      readonly name: string;
+    }
+  | {
       readonly type: "enroll_person";
       readonly displayName: string;
+      readonly personId?: string;
+      readonly append?: boolean;
     }
+  | {
+      readonly type: "rename_person";
+      readonly personId: string;
+      readonly name: string;
+    }
+  | {
+      readonly type: "delete_person";
+      readonly personId: string;
+    }
+  | {
+      readonly type: "cancel_task";
+      readonly reason?: string;
+    }
+  | { readonly type: "refresh_management" }
   | { readonly type: "reconnect" }
   | { readonly type: "refresh_state" }
   | { readonly type: "estop" };

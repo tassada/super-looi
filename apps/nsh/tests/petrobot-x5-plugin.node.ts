@@ -28,10 +28,14 @@ import {
   type X5WebSocketLike,
 } from "@super-looi/looi-driver";
 import {
+  DEFAULT_CLIENT_ID,
   DEFAULT_X5_HOST,
   DEFAULT_X5_PORT,
   type EbcCapabilities,
+  type EbcControlLease,
+  type EbcPlaceEntry,
   type EbcState,
+  type EmbodiedPolicy,
   type PetRobotX5State,
 } from "../plugins/petrobot-x5/contracts.js";
 import { SUPPORTED_BODY_EVENTS } from "../plugins/petrobot-x5/runtime/events.js";
@@ -135,9 +139,13 @@ interface TestHarness {
 function createHarness(options?: {
   initialState?: EbcState;
   initialCapabilities?: EbcCapabilities;
+  initialPolicy?: EmbodiedPolicy | null;
+  initialLease?: EbcControlLease | null;
+  legacyV2?: boolean;
+  clientId?: string;
   body?: Partial<PluginBodyCapability>;
 }): TestHarness {
-  const def = petrobotX5Definition();
+  const def = petrobotX5Definition({ clientId: options?.clientId });
   const storage = createMemoryStorage();
   const secrets = createMemorySecrets();
   const scope = createEffectScope("plugin:petrobot-x5:test", "petrobot-x5");
@@ -184,6 +192,24 @@ function createHarness(options?: {
     battery_pct: 86,
     blocker: "",
   };
+
+  const legacyV2 = options?.legacyV2 === true;
+  let livePolicy: EmbodiedPolicy | null = options?.initialPolicy ?? null;
+  let liveLease: EbcControlLease = options?.initialLease ?? {
+    active: false,
+    holder_client_id: "",
+    remaining_sec: 0,
+    ttl_sec: 15,
+  };
+  let livePlaces: EbcPlaceEntry[] = [
+    { id: "pl_1", name: "客厅", category: "room", x: 1.0, y: 0.5, yaw: 0 },
+    { id: "pl_2", name: "卧室", category: "room", x: 3.2, y: -1.0, yaw: 1.57 },
+    { id: "pl_3", name: "厨房", category: "room", x: -0.5, y: 2.0, yaw: 0 },
+  ];
+  let livePersons = [
+    { id: "p_mom", name: "妈妈", anchor_count: 3 },
+    { id: "p_alex", name: "Alex", anchor_count: 2 },
+  ];
 
   const network: PluginNetworkCapability = {
     connectWebSocket: async (url, opts) => {
@@ -320,6 +346,11 @@ function createHarness(options?: {
     const parsedBody = init?.body ? JSON.parse(init.body) : undefined;
     httpCalls.push({ url, method, body: parsedBody, headers: init?.headers });
 
+    const reqClientId =
+      (parsedBody && typeof parsedBody.client_id === "string" ? parsedBody.client_id : "") ||
+      init?.headers?.["X-Client-Id"] ||
+      "";
+
     if (url.endsWith("/api/ebc/v1/capabilities")) {
       return { ok: true, status: 200, text: async () => JSON.stringify(liveCaps) };
     }
@@ -329,6 +360,214 @@ function createHarness(options?: {
     if (url.endsWith("/api/ebc/v1/estop")) {
       return { ok: true, status: 200, text: async () => JSON.stringify({ accepted: true, estop: true }) };
     }
+
+    if (url.includes("/api/mgmt/v1/")) {
+      if (legacyV2) {
+        return { ok: false, status: 404, text: async () => JSON.stringify({ error: "Not Found" }) };
+      }
+
+      if (url.endsWith("/api/mgmt/v1/policy")) {
+        if (method === "GET") {
+          if (!livePolicy) {
+            return { ok: false, status: 404, text: async () => JSON.stringify({ error: "Not Found" }) };
+          }
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, policy: livePolicy }) };
+        }
+        if (method === "PUT" || method === "PATCH") {
+          if (!livePolicy) {
+            return { ok: false, status: 404, text: async () => JSON.stringify({ error: "Not Found" }) };
+          }
+          const gear = parsedBody?.speed_gear ?? livePolicy.speed_gear;
+          const scale =
+            typeof parsedBody?.speed_scale === "number" ? parsedBody.speed_scale : livePolicy.speed_scale;
+          const groups = {
+            ...livePolicy.mcp_groups,
+            ...(parsedBody?.mcp_groups ?? {}),
+            read_state: true,
+          };
+          livePolicy = {
+            ...livePolicy,
+            speed_gear: gear,
+            speed_scale: scale,
+            ...(typeof parsedBody?.wake_auto_turn_enabled === "boolean"
+              ? { wake_auto_turn_enabled: parsedBody.wake_auto_turn_enabled }
+              : {}),
+            keepout_enforced: false,
+            mcp_groups: groups,
+          };
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, policy: livePolicy }) };
+        }
+      }
+
+      if (url.endsWith("/api/mgmt/v1/lease")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, lease: liveLease }) };
+      }
+      if (url.endsWith("/api/mgmt/v1/lease/acquire")) {
+        const forceTakeover = parsedBody?.force_takeover === true;
+        if (liveLease.active && liveLease.holder_client_id !== reqClientId && !forceTakeover) {
+          return {
+            ok: false,
+            status: 409,
+            text: async () =>
+              JSON.stringify({ ok: false, reason_code: "CONTROL_LEASE_HELD", lease: liveLease }),
+          };
+        }
+        const preempted = liveLease.active && liveLease.holder_client_id !== reqClientId;
+        liveLease = {
+          active: true,
+          holder_client_id: reqClientId,
+          remaining_sec: 15,
+          ttl_sec: 15,
+        };
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              ok: true,
+              reason_code: preempted ? "LEASE_PREEMPTED" : "LEASE_ACQUIRED",
+              lease: liveLease,
+            }),
+        };
+      }
+      if (url.endsWith("/api/mgmt/v1/lease/release")) {
+        if (liveLease.active && liveLease.holder_client_id !== reqClientId && parsedBody?.force !== true) {
+          return {
+            ok: false,
+            status: 403,
+            text: async () => JSON.stringify({ ok: false, lease: liveLease }),
+          };
+        }
+        liveLease = { active: false, holder_client_id: "", remaining_sec: 0, ttl_sec: 15 };
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, lease: liveLease }) };
+      }
+      if (url.endsWith("/api/mgmt/v1/tasks/cancel")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, accepted: true, reason: parsedBody?.reason ?? "" }),
+        };
+      }
+      if (url.endsWith("/api/mgmt/v1/map/status")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              ok: true,
+              active_mode: liveState.active_mode,
+              guard_state: liveState.guard_state,
+              slam_intent: "READONLY",
+              map_pose: { x: 1.2, y: -0.4, yaw: 0.3, valid: true },
+              db_exists: true,
+              db_fingerprint: "fp_abc123",
+              keepout_enforced: false,
+              places_count: livePlaces.length,
+              ai_furniture_count: 1,
+            }),
+        };
+      }
+      if (url.endsWith("/api/mgmt/v1/places")) {
+        if (method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                ok: true,
+                places: livePlaces,
+                ai_furniture: [{ name: "沙发", category: "furniture", x: 1.5, y: 0.2 }],
+                keepout_enforced: false,
+              }),
+          };
+        }
+        if (method === "POST") {
+          const place: EbcPlaceEntry = {
+            id: `pl_${livePlaces.length + 1}`,
+            name: String(parsedBody?.name ?? ""),
+            category: parsedBody?.category ?? "poi",
+            x: typeof parsedBody?.x === "number" ? parsedBody.x : 1.2,
+            y: typeof parsedBody?.y === "number" ? parsedBody.y : -0.4,
+            yaw: typeof parsedBody?.yaw === "number" ? parsedBody.yaw : 0.3,
+          };
+          livePlaces = [...livePlaces.filter((p) => p.name !== place.name), place];
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true, place, places: livePlaces }),
+          };
+        }
+      }
+      if (url.includes("/api/mgmt/v1/places/") && method === "DELETE") {
+        const name = decodeURIComponent(url.split("/api/mgmt/v1/places/")[1] ?? "");
+        const existing = livePlaces.find((p) => p.name === name);
+        if (!existing) {
+          return {
+            ok: false,
+            status: 404,
+            text: async () => JSON.stringify({ ok: false, deleted: null, places: livePlaces }),
+          };
+        }
+        livePlaces = livePlaces.filter((p) => p.name !== name);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, deleted: existing, places: livePlaces }),
+        };
+      }
+      if (url.endsWith("/api/mgmt/v1/persons")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, persons: livePersons }) };
+      }
+      if (url.endsWith("/api/mgmt/v1/persons/enroll")) {
+        const displayName = String(parsedBody?.display_name ?? "");
+        const entry = { id: `p_${livePersons.length + 1}`, name: displayName, anchor_count: 1 };
+        livePersons = [...livePersons, entry];
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, accepted: true, person: entry, persons: livePersons }),
+        };
+      }
+      if (url.includes("/api/mgmt/v1/persons/") && method === "PATCH") {
+        const id = decodeURIComponent(url.split("/api/mgmt/v1/persons/")[1] ?? "");
+        livePersons = livePersons.map((p) => (p.id === id ? { ...p, name: String(parsedBody?.name ?? p.name) } : p));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, persons: livePersons }) };
+      }
+      if (url.includes("/api/mgmt/v1/persons/") && method === "DELETE") {
+        const id = decodeURIComponent(url.split("/api/mgmt/v1/persons/")[1] ?? "");
+        livePersons = livePersons.filter((p) => p.id !== id);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, persons: livePersons }) };
+      }
+    }
+
+    if (
+      url.endsWith("/api/ebc/v1/step_move") &&
+      legacyV2
+    ) {
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: "Not Found" }) };
+    }
+
+    if (
+      (url.endsWith("/api/ebc/v1/intent") ||
+        url.endsWith("/api/ebc/v1/express") ||
+        url.endsWith("/api/ebc/v1/step_move")) &&
+      liveLease.active &&
+      liveLease.holder_client_id &&
+      liveLease.holder_client_id !== reqClientId &&
+      parsedBody?.intent !== "estop"
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        text: async () =>
+          JSON.stringify({
+            accepted: false,
+            reason_code: "CONTROL_LEASE_HELD",
+            lease: liveLease,
+          }),
+      };
+    }
+
     return {
       ok: true,
       status: 200,
@@ -340,6 +579,7 @@ function createHarness(options?: {
     fetchFn,
     now: () => nowMs,
     reconnectDelaysMs: [20, 40],
+    clientId: options?.clientId,
   });
 
   const dummyTaskCtx: PluginTaskContext = {
@@ -400,6 +640,11 @@ test("petrobot-x5 connects to EBC-v1 WS, fetches capabilities & state, auto-reco
 
   assert.equal(h.wsConnectCalls.length, 1);
   assert.equal(h.wsConnectCalls[0]!.url, "ws://192.168.43.100:18095/ws/ebc/v1");
+  assert.equal(h.wsConnectCalls[0]!.headers?.["X-Client-Id"], DEFAULT_CLIENT_ID);
+  assert.deepEqual(h.wsConnections[0]!.parsedSent()[0], {
+    type: "hello",
+    client_id: DEFAULT_CLIENT_ID,
+  });
   assert.equal(h.getState().connectionState, "connected");
   assert.ok(h.httpCalls.some((c) => c.url.endsWith("/api/ebc/v1/capabilities")));
   assert.ok(h.httpCalls.some((c) => c.url.endsWith("/api/ebc/v1/state")));
@@ -462,7 +707,14 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
   assert.equal(h.getState().config.autoConnect, true);
 
   // Safe default enabled tools only (modeSwitch/mapNav/maplessFollow default OFF, enroll_person is manual UI only).
-  const defaultNames = ["petrobot_express", "petrobot_estop", "petrobot_get_state"];
+  const defaultNames = [
+    "petrobot_express",
+    "petrobot_step_move",
+    "petrobot_cancel_task",
+    "petrobot_estop",
+    "petrobot_get_state",
+    "petrobot_list_places",
+  ];
   assert.deepEqual(
     h.getTaskTools().map((t) => t.name),
     defaultNames,
@@ -480,11 +732,16 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
 
   const expandedNames = [
     "petrobot_goto_place",
+    "petrobot_save_place",
+    "petrobot_delete_place",
     "petrobot_follow_person",
     "petrobot_set_activity",
     "petrobot_express",
+    "petrobot_step_move",
+    "petrobot_cancel_task",
     "petrobot_estop",
     "petrobot_get_state",
+    "petrobot_list_places",
   ];
   const taskTools = h.getTaskTools();
   const voiceTools = h.getVoiceTools();
@@ -497,9 +754,11 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
     expandedNames,
   );
 
-  // Raw drive tool must NEVER be exposed to LLM.
-  assert.equal(taskTools.some((t) => /drive/i.test(t.name)), false);
-  assert.equal(voiceTools.some((t) => /drive/i.test(t.name)), false);
+  // Raw drive, person enroll, explore, map reset, and wifi must NEVER be exposed to LLM.
+  for (const forbiddenRe of [/drive/i, /enroll/i, /explore/i, /map_reset|reset_map/i, /wifi/i]) {
+    assert.equal(taskTools.some((t) => forbiddenRe.test(t.name)), false);
+    assert.equal(voiceTools.some((t) => forbiddenRe.test(t.name)), false);
+  }
 
   // Express tool must reject non-whitelisted op="drive" and gimbal_look when has_head_gimbal=false.
   const expressVoice = voiceTools.find((t) => t.name === "petrobot_express")!;
@@ -517,13 +776,18 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
   assert.equal(rejectedGimbal.accepted, false);
   assert.equal(rejectedGimbal.reason_code, "UNSUPPORTED_EXPRESS_OP");
 
-  // Execute semantic tools and verify REST payloads.
+  // Execute semantic tools and verify REST payloads + client_id propagation.
   const gotoTool = taskTools.find((t) => t.name === "petrobot_goto_place")!;
   await gotoTool.execute("c1", { place: "客厅" });
   const gotoCall = h.httpCalls.find(
     (c) => c.url.endsWith("/api/ebc/v1/intent") && (c.body as any)?.intent === "goto_place",
   );
-  assert.deepEqual(gotoCall?.body, { intent: "goto_place", place: "客厅" });
+  assert.equal(gotoCall?.headers?.["X-Client-Id"], DEFAULT_CLIENT_ID);
+  assert.deepEqual(gotoCall?.body, {
+    intent: "goto_place",
+    place: "客厅",
+    client_id: DEFAULT_CLIENT_ID,
+  });
 
   const followTool = taskTools.find((t) => t.name === "petrobot_follow_person")!;
   await followTool.execute("c2", { person_name: "妈妈" });
@@ -532,28 +796,34 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
       (c) =>
         c.url.endsWith("/api/ebc/v1/intent") &&
         (c.body as any)?.intent === "follow_person" &&
-        (c.body as any)?.person_name === "妈妈",
+        (c.body as any)?.person_name === "妈妈" &&
+        (c.body as any)?.client_id === DEFAULT_CLIENT_ID,
     ),
   );
 
-  // Manual person enrollment command from Settings UI works without exposing voice enroll tool.
+  // Manual person enrollment command from Settings UI uses management plane without exposing voice enroll tool.
   await h.plugin.handleCommand({ type: "enroll_person", displayName: "爸爸" });
   assert.ok(
     h.httpCalls.some(
       (c) =>
-        c.url.endsWith("/api/ebc/v1/intent") &&
-        (c.body as any)?.intent === "enroll_person" &&
+        c.url.endsWith("/api/mgmt/v1/persons/enroll") &&
         (c.body as any)?.display_name === "爸爸",
     ),
   );
 
-  // Safe activity switcher allows idle/interact and rejects high-risk explore/roam from voice LLM.
+  // Safe activity switcher allows interact/idle/roam/mapless_avoid and strictly rejects explore* with MCP_HIGH_RISK_DISALLOWED.
   const actTool = taskTools.find((t) => t.name === "petrobot_set_activity")!;
-  const exploreRes = await actTool.execute("c4a", { activity: "explore" });
-  assert.equal((exploreRes as any).details.accepted, false);
-  assert.equal((exploreRes as any).details.reason_code, "INVALID_ACTIVITY");
+  for (const forbiddenAct of ["explore", "explore-reimpl", "explore_exhaustive"]) {
+    const exploreRes = await actTool.execute("c4a", { activity: forbiddenAct });
+    assert.equal((exploreRes as any).details.accepted, false);
+    assert.equal((exploreRes as any).details.reason_code, "MCP_HIGH_RISK_DISALLOWED");
+  }
+  const unknownRes = await actTool.execute("c4u", { activity: "dance_forever" });
+  assert.equal((unknownRes as any).details.accepted, false);
+  assert.equal((unknownRes as any).details.reason_code, "INVALID_ACTIVITY");
 
   await actTool.execute("c4b", { activity: "idle" });
+  await actTool.execute("c4c", { activity: "mapless_avoid" });
   assert.ok(
     h.httpCalls.some(
       (c) =>
@@ -562,8 +832,16 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
         (c.body as any)?.activity === "idle",
     ),
   );
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.url.endsWith("/api/ebc/v1/intent") &&
+        (c.body as any)?.intent === "set_activity" &&
+        (c.body as any)?.activity === "mapless_avoid",
+    ),
+  );
 
-  // Human-fixed speed preset scales express micro-motions (standard=0.7, slow=0.4).
+  // ARCH-V3-25 4-gear speed preset scales express micro-motions (standard=0.65, gentle/slow=0.45, agile=0.85, high=1.0).
   const expressTool = taskTools.find((t) => t.name === "petrobot_express")!;
   await expressTool.execute("c5", { op: "wiggle", intensity: 0.7, ttl_ms: 900 });
   assert.ok(
@@ -572,14 +850,17 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
         c.url.endsWith("/api/ebc/v1/express") &&
         (c.body as any)?.op === "wiggle" &&
         (c.body as any)?.ttl_ms === 900 &&
-        (c.body as any)?.speed_scale === 0.7,
+        (c.body as any)?.speed_scale === 0.65 &&
+        (c.body as any)?.client_id === DEFAULT_CLIENT_ID,
     ),
   );
+  // Legacy "slow" alias normalizes cleanly to "gentle" (0.45).
   await h.plugin.handleCommand({ type: "update_config", speedPreset: "slow" });
+  assert.equal(h.getState().config.speedPreset, "gentle");
   await h.getTaskTools().find((t) => t.name === "petrobot_express")!.execute("c5b", { op: "wiggle" });
   assert.ok(
     h.httpCalls.some(
-      (c) => c.url.endsWith("/api/ebc/v1/express") && (c.body as any)?.speed_scale === 0.4,
+      (c) => c.url.endsWith("/api/ebc/v1/express") && (c.body as any)?.speed_scale === 0.45,
     ),
   );
 
@@ -735,36 +1016,39 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
   });
 
   // 1. Inside ±8° deadband (offsetX = 0.2 => -6°): updates gaze ONLY, zero wheel turns.
+  const expressFrames = () => sock.parsedSent().filter((m) => m.type === "express");
   await h.emitCameraFrame(makeFrame(0.2, 0.1));
   assert.equal(h.gazes.length, 1);
   assert.deepEqual(h.gazes[0], { x: 0.2, y: 0.1 });
-  assert.equal(sock.parsedSent().length, 0);
+  assert.equal(expressFrames().length, 0);
 
-  // 2. Outside deadband (offsetX = -0.5 => +15° = +0.2618 rad): sends turn_to_bearing over WS.
+  // 2. Outside deadband (offsetX = -0.5 => +15° = +0.2618 rad): sends turn_to_bearing over WS with client_id.
   await h.emitCameraFrame(makeFrame(-0.5, 0.0));
-  assert.equal(sock.parsedSent().length, 1);
-  assert.deepEqual(sock.parsedSent()[0], {
+  assert.equal(expressFrames().length, 1);
+  assert.deepEqual(expressFrames()[0], {
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((15 * Math.PI) / 180).toFixed(4)),
-    speed_scale: 0.7,
+    speed_scale: 0.65,
+    client_id: DEFAULT_CLIENT_ID,
   });
 
   // 3. Within 400ms cooldown (+200ms): updates gaze ONLY, NO wheel turn.
   h.advanceTime(200);
   await h.emitCameraFrame(makeFrame(0.6, -0.1));
-  assert.equal(sock.parsedSent().length, 1);
+  assert.equal(expressFrames().length, 1);
   assert.deepEqual(h.gazes.at(-1), { x: 0.6, y: -0.1 });
 
   // 4. After >=400ms cooldown (+250ms => total +450ms): sends next turn_to_bearing (-18°).
   h.advanceTime(250);
   await h.emitCameraFrame(makeFrame(0.6, -0.1));
-  assert.equal(sock.parsedSent().length, 2);
-  assert.deepEqual(sock.parsedSent()[1], {
+  assert.equal(expressFrames().length, 2);
+  assert.deepEqual(expressFrames()[1], {
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((-18 * Math.PI) / 180).toFixed(4)),
-    speed_scale: 0.7,
+    speed_scale: 0.65,
+    client_id: DEFAULT_CLIENT_ID,
   });
 
   // 5. Blocked when guard_state != NORMAL (HOLD) or active_mode != COMPANION_INTERACT (NAV_LOCALIZE).
@@ -775,7 +1059,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
   });
   await flushMicrotasks();
   await h.emitCameraFrame(makeFrame(-0.7, 0));
-  assert.equal(sock.parsedSent().length, 2);
+  assert.equal(expressFrames().length, 2);
 
   h.advanceTime(1000);
   sock.pushJson({
@@ -784,7 +1068,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
   });
   await flushMicrotasks();
   await h.emitCameraFrame(makeFrame(-0.7, 0));
-  assert.equal(sock.parsedSent().length, 2);
+  assert.equal(expressFrames().length, 2);
 
   await h.plugin.stop();
 });
@@ -995,4 +1279,273 @@ test("BodyRuntime x5_ws auto-scans LAN robots and aligns protocol/ws_path/auth b
   assert.equal(body.configuration().x5Port, 18095);
 
   await body.disconnect();
+});
+
+test("ARCH-V3-25 multi-client lease coexistence: X-Client-Id/client_id, CONTROL_LEASE_HELD/409, force_takeover, release, and unconditional ESTOP", async () => {
+  const h = createHarness({
+    clientId: "super-looi-pro-max",
+    initialLease: {
+      active: true,
+      holder_client_id: "rdk-agent-hub",
+      remaining_sec: 14,
+      ttl_sec: 15,
+    },
+  });
+
+  await h.plugin.start();
+  await flushMicrotasks();
+
+  // Custom client_id is propagated on WS header and hello frame.
+  assert.equal(h.getState().config.clientId, "super-looi-pro-max");
+  assert.equal(h.wsConnectCalls[0]?.headers?.["X-Client-Id"], "super-looi-pro-max");
+  assert.deepEqual(h.wsConnections[0]!.parsedSent()[0], {
+    type: "hello",
+    client_id: "super-looi-pro-max",
+  });
+
+  // Motion command while another client holds lease returns CONTROL_LEASE_HELD cleanly without throwing.
+  const expressTool = h.getTaskTools().find((t) => t.name === "petrobot_express")!;
+  const conflictRes = await expressTool.execute("c-lease-1", { op: "wiggle" });
+  assert.equal(conflictRes.isError, false);
+  assert.equal((conflictRes.details as any).accepted, false);
+  assert.equal((conflictRes.details as any).reason_code, "CONTROL_LEASE_HELD");
+  assert.equal(h.getState().leaseConflict?.holder_client_id, "rdk-agent-hub");
+  assert.ok(h.getContextSummary().includes("rdk-agent-hub"));
+
+  // acquire_lease without force_takeover surfaces 409 cleanly without throwing.
+  const nonForce = await h.plugin.acquireControlLease();
+  assert.equal(nonForce.ok, false);
+  assert.equal(nonForce.status, 409);
+  assert.equal(nonForce.reason_code, "CONTROL_LEASE_HELD");
+
+  // ESTOP is NEVER gated by lease — succeeds immediately while rdk-agent-hub holds the lease.
+  const estopTool = h.getTaskTools().find((t) => t.name === "petrobot_estop")!;
+  const estopRes = await estopTool.execute("c-estop", {});
+  assert.equal(estopRes.isError, false);
+  assert.equal((estopRes.details as any).accepted, true);
+  assert.ok(h.httpCalls.some((c) => c.url.endsWith("/api/ebc/v1/estop")));
+
+  // Explicit force_takeover acquires lease, clears conflict, and allows subsequent step_move.
+  await h.plugin.handleCommand({ type: "acquire_lease", forceTakeover: true });
+  assert.equal(h.getState().controlLease?.holder_client_id, "super-looi-pro-max");
+  assert.equal(h.getState().leaseConflict, null);
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.url.endsWith("/api/mgmt/v1/lease/acquire") &&
+        (c.body as any)?.client_id === "super-looi-pro-max" &&
+        (c.body as any)?.force_takeover === true,
+    ),
+  );
+
+  const stepTool = h.getTaskTools().find((t) => t.name === "petrobot_step_move")!;
+  const stepRes = await stepTool.execute("c-step", { dist_m: 0.25, lateral_m: 0.1, ttl_ms: 1200 });
+  assert.equal(stepRes.isError, false);
+  assert.equal((stepRes.details as any).accepted, true);
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.url.endsWith("/api/ebc/v1/step_move") &&
+        c.headers?.["X-Client-Id"] === "super-looi-pro-max" &&
+        (c.body as any)?.client_id === "super-looi-pro-max" &&
+        (c.body as any)?.dist_m === 0.25 &&
+        (c.body as any)?.lateral_m === 0.1 &&
+        (c.body as any)?.ttl_ms === 1200,
+    ),
+  );
+
+  // Release lease cleanly.
+  await h.plugin.handleCommand({ type: "release_lease" });
+  assert.equal(h.getState().controlLease?.active, false);
+  assert.ok(h.httpCalls.some((c) => c.url.endsWith("/api/mgmt/v1/lease/release")));
+
+  await h.plugin.stop();
+});
+
+test("ARCH-V3-25 Policy SSOT round-trip (GET/PUT /api/mgmt/v1/policy) and graceful 404 fallback on legacy V2.0 robots", async () => {
+  // 1. V3 robot with stateful /api/mgmt/v1/policy SSOT.
+  const h = createHarness({
+    initialPolicy: {
+      schema_version: 1,
+      speed_gear: "agile",
+      speed_scale: 0.85,
+      wake_auto_turn_enabled: true,
+      keepout_enforced: false,
+      mcp_groups: {
+        read_state: true,
+        map_nav: true,
+        person_follow: true,
+        mapless_roam: false,
+        express_motion: true,
+      },
+    },
+  });
+
+  await h.plugin.start();
+  await flushMicrotasks(10);
+
+  // Pulled SSOT policy on connect -> speedPreset=agile (0.85), mapNav=true, maplessFollow=true, modeSwitch=false.
+  assert.equal(h.getState().policySyncStatus, "synced");
+  assert.equal(h.getState().config.speedPreset, "agile");
+  assert.equal(h.getState().config.enabledCapabilities.mapNav, true);
+  assert.equal(h.getState().config.enabledCapabilities.maplessFollow, true);
+  assert.equal(h.getState().config.enabledCapabilities.modeSwitch, false);
+  assert.equal(h.getState().config.enabledCapabilities.directExpress, true);
+  assert.ok(h.getTaskTools().some((t) => t.name === "petrobot_goto_place"));
+  assert.ok(h.getTaskTools().some((t) => t.name === "petrobot_follow_person"));
+  assert.equal(h.getTaskTools().some((t) => t.name === "petrobot_set_activity"), false);
+
+  // Updating speed gear and capability toggles pushes PUT /api/mgmt/v1/policy with 5-group flags & locked read_state=true.
+  await h.plugin.handleCommand({ type: "update_config", speedPreset: "gentle" });
+  await h.plugin.handleCommand({ type: "update_capabilities", patch: { modeSwitch: true, mapNav: false } });
+
+  const putCalls = h.httpCalls.filter(
+    (c) => c.method === "PUT" && c.url.endsWith("/api/mgmt/v1/policy"),
+  );
+  assert.ok(putCalls.length >= 2);
+  const lastPut = putCalls.at(-1)!;
+  assert.equal((lastPut.body as any).speed_gear, "gentle");
+  assert.equal((lastPut.body as any).speed_scale, 0.45);
+  assert.deepEqual((lastPut.body as any).mcp_groups, {
+    read_state: true,
+    map_nav: false,
+    person_follow: true,
+    mapless_roam: true,
+    express_motion: true,
+  });
+
+  // Explicit syncPolicyFromRobot round-trip reads back the authoritative board policy.
+  const synced = await h.plugin.syncPolicyFromRobot();
+  assert.equal(synced.supported, true);
+  assert.equal(synced.policy?.speed_gear, "gentle");
+  assert.equal(synced.policy?.mcp_groups.map_nav, false);
+  assert.equal(synced.policy?.mcp_groups.mapless_roam, true);
+  assert.equal(synced.policy?.mcp_groups.read_state, true);
+
+  await h.plugin.stop();
+
+  // 2. Legacy V2.0 robot returning HTTP 404 on /api/mgmt/v1/* degrades gracefully with zero errors.
+  const v2 = createHarness({ legacyV2: true });
+  await v2.plugin.start();
+  await flushMicrotasks(10);
+
+  assert.equal(v2.getState().policySyncStatus, "legacy_local");
+  assert.equal(v2.ctx.getLastError(), undefined);
+
+  // Speed preset & capability toggles still work locally without crashing when PUT returns 404.
+  await v2.plugin.handleCommand({ type: "update_config", speedPreset: "high" });
+  await v2.plugin.handleCommand({ type: "update_capabilities", patch: { mapNav: true } });
+  assert.equal(v2.getState().config.speedPreset, "high");
+  assert.equal(v2.getState().config.enabledCapabilities.mapNav, true);
+  assert.equal(v2.getState().policySyncStatus, "legacy_local");
+
+  // Legacy V2.0 fallback for manual enroll_person, list_places, and cancel_task.
+  await v2.plugin.handleCommand({ type: "enroll_person", displayName: "爷爷" });
+  assert.ok(
+    v2.httpCalls.some(
+      (c) =>
+        c.url.endsWith("/api/ebc/v1/intent") &&
+        (c.body as any)?.intent === "enroll_person" &&
+        (c.body as any)?.display_name === "爷爷",
+    ),
+  );
+
+  const listPlacesTool = v2.getTaskTools().find((t) => t.name === "petrobot_list_places")!;
+  const placesFallback = await listPlacesTool.execute("v2-p1", {});
+  assert.equal((placesFallback.details as any).ok, true);
+  assert.equal((placesFallback.details as any).legacy_fallback, true);
+
+  const cancelTool = v2.getTaskTools().find((t) => t.name === "petrobot_cancel_task")!;
+  const cancelFallback = await cancelTool.execute("v2-c1", { reason: "user_stop" });
+  assert.equal((cancelFallback.details as any).ok, true);
+  assert.equal((cancelFallback.details as any).legacy_fallback, true);
+
+  await v2.plugin.stop();
+});
+
+test("ARCH-V3-25 bounded step_move, place CRUD tools, management helpers, and non-strafe chassis gating", async () => {
+  const h = createHarness({
+    initialCapabilities: {
+      protocol: "ebc/1",
+      chassis_type: "ackermann",
+      can_spin_in_place: false,
+      can_strafe: false,
+      has_head_gimbal: false,
+      world_knowledge: {
+        places: ["客厅"],
+        persons: [{ id: "p_mom", name: "妈妈", anchor_count: 3 }],
+      },
+    },
+  });
+  await h.plugin.start();
+  await flushMicrotasks();
+  await h.plugin.handleCommand({ type: "update_capabilities", patch: { mapNav: true } });
+
+  const tools = h.getTaskTools();
+  const stepTool = tools.find((t) => t.name === "petrobot_step_move")!;
+
+  // Out-of-bounds dist_m (> 0.50m) and ttl_ms (> 3000ms) are rejected locally before hitting the wire.
+  const tooFar = await stepTool.execute("s1", { dist_m: 0.8, ttl_ms: 1000 });
+  assert.equal((tooFar.details as any).accepted, false);
+  assert.equal((tooFar.details as any).reason_code, "STEP_MOVE_OUT_OF_RANGE");
+
+  const tooLong = await stepTool.execute("s2", { dist_m: 0.2, ttl_ms: 4500 });
+  assert.equal((tooLong.details as any).accepted, false);
+  assert.equal((tooLong.details as any).reason_code, "STEP_MOVE_OUT_OF_RANGE");
+
+  // Non-strafe chassis rejects lateral_m != 0 cleanly.
+  const noStrafe = await stepTool.execute("s3", { dist_m: 0.1, lateral_m: 0.2, ttl_ms: 1000 });
+  assert.equal((noStrafe.details as any).accepted, false);
+  assert.equal((noStrafe.details as any).reason_code, "STRAFE_UNSUPPORTED");
+
+  // Valid forward step_move passes through with speed_scale & client_id.
+  const validStep = await stepTool.execute("s4", { dist_m: 0.3, ttl_ms: 1500 });
+  assert.equal((validStep.details as any).accepted, true);
+
+  // Place CRUD tools (list / save / delete) and cancel_task hit /api/mgmt/v1/* cleanly.
+  const saveTool = tools.find((t) => t.name === "petrobot_save_place")!;
+  const saveRes = await saveTool.execute("p1", { name: "猫窝", category: "poi" });
+  assert.equal((saveRes.details as any).ok, true);
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.method === "POST" &&
+        c.url.endsWith("/api/mgmt/v1/places") &&
+        (c.body as any)?.name === "猫窝" &&
+        (c.body as any)?.use_current_pose === true,
+    ),
+  );
+
+  const listTool = tools.find((t) => t.name === "petrobot_list_places")!;
+  const listRes = await listTool.execute("p2", {});
+  assert.equal((listRes.details as any).ok, true);
+  assert.ok((listRes.details as any).places.some((p: any) => p.name === "猫窝"));
+  assert.equal((listRes.details as any).keepout_enforced, false);
+
+  const delTool = tools.find((t) => t.name === "petrobot_delete_place")!;
+  const delRes = await delTool.execute("p3", { name: "猫窝" });
+  assert.equal((delRes.details as any).ok, true);
+
+  const cancelTool = tools.find((t) => t.name === "petrobot_cancel_task")!;
+  const cancelRes = await cancelTool.execute("t1", { reason: "changed_mind" });
+  assert.equal((cancelRes.details as any).ok, true);
+  assert.ok(h.httpCalls.some((c) => c.url.endsWith("/api/mgmt/v1/tasks/cancel")));
+
+  // Management plane helpers: map/status, places, persons (rename/delete).
+  await h.plugin.handleCommand({ type: "refresh_management" });
+  assert.equal(h.getState().mapStatus?.db_fingerprint, "fp_abc123");
+  assert.equal(h.getState().mapStatus?.keepout_enforced, false);
+
+  await h.plugin.handleCommand({ type: "rename_person", personId: "p_mom", name: "老妈" });
+  assert.ok(
+    h.httpCalls.some(
+      (c) => c.method === "PATCH" && c.url.endsWith("/api/mgmt/v1/persons/p_mom") && (c.body as any)?.name === "老妈",
+    ),
+  );
+  await h.plugin.handleCommand({ type: "delete_person", personId: "p_alex" });
+  assert.ok(
+    h.httpCalls.some((c) => c.method === "DELETE" && c.url.endsWith("/api/mgmt/v1/persons/p_alex")),
+  );
+
+  await h.plugin.stop();
 });
