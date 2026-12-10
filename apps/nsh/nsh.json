@@ -2,7 +2,7 @@
   "name": "Super LOOI",
   "id": "com.gaoxiang.superlooi",
   "icon": "../../assets/brand/super-looi-app-icon.png",
-  "version": "0.2.6",
+  "version": "0.2.9",
   "build": 1,
   "rust": ".",
   "capabilities": {
