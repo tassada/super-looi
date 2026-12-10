@@ -422,7 +422,7 @@ function patchAndroidManifest(apk, tools) {
     const badging = run(join(tools, "aapt2"), ["dump", "badging", apk]);
     const packageId = badging.match(/^package: name='([^']+)'/m)?.[1];
     if (!packageId) throw new Error("Unsupported Android package metadata");
-    if (!["com.superlooi.app", "com.longbridge.nsh.host"].includes(packageId))
+    if (!["com.superlooi.app", "com.gaoxiang.superlooi", "com.longbridge.nsh.host"].includes(packageId))
       throw new Error("Native plugin received an unrelated app");
     const merged = join(work, "merged.apk");
     // Stream large native debug libraries; never hold an APK in JS memory.

@@ -9,6 +9,8 @@ NO_INDEX = 0xFFFFFFFF
 ANDROID = "http://schemas.android.com/apk/res/android"
 SCREEN_ORIENTATION_ID = 0x0101001E
 EXTRACT_NATIVE_LIBS_ID = 0x010104EA
+ATTR_NAME_ID = 0x01010003
+TTS_SERVICE_ACTION = "android.intent.action.TTS_SERVICE"
 
 
 def u16(data, offset):
@@ -115,8 +117,8 @@ def patch(data, orientation="landscape"):
     # Release APKs already set android:extractNativeLibs="true" via NSH #3800; only
     # patch <application> when extractNativeLibs is missing or false (dev APKs for PRoot).
     patch_extract_native_libs = not _application_extract_native_libs_is_true(chunks, strings)
-    required_strings = [ANDROID, "screenOrientation"]
-    attr_resource_map = [("screenOrientation", SCREEN_ORIENTATION_ID)]
+    required_strings = [ANDROID, "screenOrientation", "queries", "intent", "action", "name", TTS_SERVICE_ACTION]
+    attr_resource_map = [("screenOrientation", SCREEN_ORIENTATION_ID), ("name", ATTR_NAME_ID)]
     if patch_extract_native_libs:
         required_strings.append("extractNativeLibs")
         attr_resource_map.append(("extractNativeLibs", EXTRACT_NATIVE_LIBS_ID))
@@ -176,6 +178,30 @@ def patch(data, orientation="landscape"):
         updated.extend(b"".join(attrs) + chunk[start + count * 20:])
         struct.pack_into("<I", updated, 4, len(updated))
         chunks[index] = bytes(updated)
+
+    # Inject <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent> into <queries>
+    # so Android 11+ (targetSdk 35) can discover and bind system/third-party TextToSpeech engines.
+    has_tts_query = False
+    queries_chunk_index = None
+    for index, chunk in enumerate(chunks):
+        if u16(chunk, 0) != 0x102:
+            continue
+        el_name = strings[u32(chunk, 20)]
+        if el_name == "queries" and queries_chunk_index is None:
+            queries_chunk_index = index
+        elif el_name == "action":
+            _, _, attrs = element_attrs(chunk)
+            for attr in attrs:
+                if u32(attr, 0) == indices[ANDROID] and u32(attr, 4) == indices["name"] and attr[15] == 0x03 and u32(attr, 16) == indices[TTS_SERVICE_ACTION]:
+                    has_tts_query = True
+    if queries_chunk_index is not None and not has_tts_query:
+        line_num = u32(chunks[queries_chunk_index], 8)
+        intent_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36, line_num, NO_INDEX, NO_INDEX, indices["intent"], 20, 20, 0, 0, 0, 0)
+        tts_attr = pack_attr(indices[ANDROID], indices["name"], indices[TTS_SERVICE_ACTION], 0x03, indices[TTS_SERVICE_ACTION])
+        action_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36 + 20, line_num, NO_INDEX, NO_INDEX, indices["action"], 20, 20, 1, 0, 0, 0) + tts_attr
+        action_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["action"])
+        intent_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["intent"])
+        chunks[queries_chunk_index + 1:queries_chunk_index + 1] = [intent_start, action_start, action_end, intent_end]
 
     result = bytearray(data[:8] + b"".join(chunks))
     struct.pack_into("<I", result, 4, len(result))
