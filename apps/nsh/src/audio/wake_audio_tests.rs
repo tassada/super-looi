@@ -14,12 +14,14 @@ fn ios_aec_policy_matrix_decouples_auto_and_off_from_wake_doa() {
     assert!(auto_off.fallback_to_software_on_vpio_fail);
     assert!(!auto_off.use_software_aec);
 
-    // Auto + wake_doa=true uses stereo session + Sonora software AEC3.
+    // Auto prioritizes Apple hardware VoiceProcessingIO (VPIO) AEC regardless of wake_doa_enabled
+    // so full-duplex speaker output never floods real-time models with acoustic echo.
     let auto_on = resolve_ios_capture_policy(AecMode::Auto, true, true);
-    assert!(auto_on.stereo_session);
-    assert_eq!(auto_on.session_mode, "AVAudioSessionModeDefault");
-    assert!(!auto_on.enable_vpio);
-    assert!(auto_on.use_software_aec);
+    assert!(!auto_on.stereo_session);
+    assert_eq!(auto_on.session_mode, "AVAudioSessionModeVoiceChat");
+    assert!(auto_on.enable_vpio);
+    assert!(auto_on.fallback_to_software_on_vpio_fail);
+    assert!(!auto_on.use_software_aec);
 
     // System stays VPIO regardless of wake_doa_enabled.
     for wake_doa in [false, true] {

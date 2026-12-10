@@ -165,7 +165,7 @@ export class VoiceCredentialStore {
   private voiceIds: Record<string, string> = {};
   private selectedProvider = "";
   private wake = true;
-  private wakeAutoTurn = true;
+  private wakeAutoTurn = false;
   private wakeAck: WakeAckMode = "voice";
   private cascadedState: CascadedVoiceConfig = defaultCascadedConfig();
   private cascadedPersisted = false;
@@ -200,7 +200,7 @@ export class VoiceCredentialStore {
           this.cascadedPersisted = true;
         }
         this.wake = config.wakeEnabled !== false;
-        this.wakeAutoTurn = config.wakeAutoTurnEnabled !== false;
+        this.wakeAutoTurn = config.wakeAutoTurnEnabled === true;
         this.wakeAck = normalizeWakeAckMode(config.wakeAckMode);
       }
     } catch {

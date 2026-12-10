@@ -95,7 +95,10 @@ export async function buildRuntime(options: { release?: boolean; developmentHost
           catalog: async () => JSON.parse(await host.developmentPluginCatalog()),
           stage: (digest,tool) => host.stageDevelopmentPlugin(digest,tool)
         } : undefined;
-        const runtime=new MobileRuntime(vault,release,{...options,developmentPackages});
+        const discoverX5Robots=typeof host.discoverX5Robots === "function"
+          ? (port,hintHost,timeoutMs) => host.discoverX5Robots(port,hintHost,timeoutMs)
+          : undefined;
+        const runtime=new MobileRuntime(vault,release,{...options,developmentPackages,discoverX5Robots});
         await runtime.plugins.restorePackages();
         return runtime;
       }
@@ -262,8 +265,8 @@ export interface ResolvedLightCardBody {brightnessPercent:number;controllable:bo
 export interface ResolvedOfflineCardBody {title:string;subtitle:string;footnote?:string}
 export interface ResolvedApplianceCardView {span:TileSpan;isExpanded:boolean;header:{title:string;subtitle:string;trailing:CardHeaderTrailing};offlineBody?:ResolvedOfflineCardBody;cycleBody?:ResolvedCycleCardBody;vacuumBody?:ResolvedVacuumCardBody;climateBody?:ResolvedClimateCardBody;cameraBody?:ResolvedCameraCardBody;lightBody?:ResolvedLightCardBody;multiGangChannels?:MultiGangChannel[];quickActions?:ApplianceActionTrigger[]}
 export function resolveApplianceCardView(appliance:HomeAppliance,span?:TileSpan):ResolvedApplianceCardView;
-export type BodyConnectionMode = "disabled" | "real_ble" | "simulation";
-export interface BodyConfiguration {mode:BodyConnectionMode;savedDeviceId:string;savedDeviceName:string;autoConnect:boolean}
+export type BodyConnectionMode = "disabled" | "real_ble" | "simulation" | "x5_ws";
+export interface BodyConfiguration {mode:BodyConnectionMode;savedDeviceId:string;savedDeviceName:string;autoConnect:boolean;x5Host?:string;x5Port?:number;x5Token?:string}
 export interface BodyCandidate {id:string;name:string;rssi:number|null}
 export interface BodyPowerStatus {batteryPercent:number;externalPower:boolean}
 export interface BodyMotionVector {speed:number;turn:number}
@@ -645,7 +648,7 @@ export class RobotFaceController {
 }
 export function verifyEd25519Signature(message:Uint8Array,signature:Uint8Array,publicKey32:Uint8Array):boolean;
 export function verifyNshPackage(rawArchive:string|Uint8Array|{readonly format:"nshpkg-v1";readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string;readonly signature:string},options:{readonly trustedKeys:Readonly<Record<string,string|Uint8Array>>;readonly hostApiVersion?:number}):{readonly manifest:PluginManifest;readonly runtimeEntry:string;readonly uiEntry?:string;readonly sha256:string;readonly keyId:string};
-export function openRuntime(host:{hasDevelopmentPlugins?():boolean;bundledDevelopmentPluginCatalog?():string|null|undefined;developmentPluginCatalog?():Promise<string>;stageDevelopmentPlugin?(digest:string,tool:boolean):Promise<void>;request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>;platform?:string}):Promise<NativeRuntime>;
+export function openRuntime(host:{hasDevelopmentPlugins?():boolean;bundledDevelopmentPluginCatalog?():string|null|undefined;developmentPluginCatalog?():Promise<string>;stageDevelopmentPlugin?(digest:string,tool:boolean):Promise<void>;discoverX5Robots?(port:number,hintHost:string,timeoutMs:number):Promise<string>;request(raw:string):string;begin(kind:string,raw:string):string;wait(ticket:string):Promise<string>;close():void},vault:{get(key:string):string;set(key:string,value:string):void;remove(key:string):void},options?:{preparePluginUi?:(id:string,factory?:(translations:object)=>{readonly pluginId:string})=>()=>void;connect?:(url:string,options?:{headers?:Record<string,string>})=>Promise<PluginWebSocketConnection>;platform?:string}):Promise<NativeRuntime>;
 `,
   );
   if (compiler) await compiler.watch();

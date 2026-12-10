@@ -151,6 +151,11 @@ export class BodySupervisor {
     return this.currentSessionEpoch;
   }
 
+  /** Returns true when the underlying transport already provides closed-loop calibration (skip blind pulses). */
+  public isTransportCalibrated(): boolean {
+    return this.transport.isCalibrated?.() === true;
+  }
+
   public getSnapshot(): BodySupervisorSnapshot {
     return {
       state: this.state,

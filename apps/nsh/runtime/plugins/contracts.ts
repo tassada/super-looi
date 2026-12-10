@@ -276,6 +276,24 @@ export interface BodyServoLease {
   release(): Promise<void>;
 }
 
+export interface PluginBodyX5Endpoint {
+  readonly host: string;
+  readonly port: number;
+  readonly token?: string;
+  readonly mode: string;
+  readonly connected: boolean;
+}
+
+export interface PluginBodyX5Discovered {
+  readonly host: string;
+  readonly port: number;
+  readonly name: string;
+  readonly robotId?: string;
+  readonly activeMode?: string;
+  readonly batteryPct?: number;
+  readonly authRequired?: boolean;
+}
+
 export interface PluginBodyCapability {
   status(): BodyStatusSnapshot;
   subscribeStatus(listener: (status: BodyStatusSnapshot) => void, scope?: EffectScope): Dispose;
@@ -290,6 +308,9 @@ export interface PluginBodyCapability {
     listener: (packet: BodySensorPacket) => void,
     scope?: EffectScope,
   ): Dispose;
+  isTransportCalibrated?(): boolean;
+  x5Endpoint?(): PluginBodyX5Endpoint | null;
+  discoverX5?(timeoutMs?: number): Promise<readonly PluginBodyX5Discovered[]>;
 }
 
 export interface DeviceCameraFrame {

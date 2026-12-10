@@ -332,6 +332,16 @@ export function patchIosApp(target) {
   rmSync(join(target, "LinuxTools"), { recursive: true, force: true });
   cpSync(join(app,"native/linux/licenses"),join(target,"ThirdPartyLicenses/LinuxShell"),{recursive:true});
   cpSync(join(app,"native/licenses/xiaomi-camera"),join(target,"ThirdPartyLicenses/XiaomiCamera"),{recursive:true});
+  const appPlist = join(target, "Info.plist");
+  if (existsSync(appPlist)) {
+    run("plutil", [
+      "-replace",
+      "NSAppTransportSecurity",
+      "-json",
+      JSON.stringify({ NSAllowsLocalNetworking: true }),
+      appPlist,
+    ]);
+  }
   if (basename(target) === "NshDev.app") {
     const plist = join(target, "Info.plist");
     if (existsSync(plist)) {
