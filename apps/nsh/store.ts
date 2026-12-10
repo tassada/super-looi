@@ -310,13 +310,33 @@ export function createAppStore() {
   let unsubscribeLlmCatalog: (() => void) | undefined;
   const turnModelOverride = signal<TierModelBinding | null>(null);
   const requestedPluginCategory = signal<PluginCategory | "all" | null>(null);
-  const syncVoiceConfig = (cfg: VoiceConfigurationSnapshot) => {
+  const syncVoiceConfig = (cfg: VoiceConfigurationSnapshot | undefined | null) => {
+    if (!cfg || typeof cfg.providerId !== "string") return;
     voiceProviderId.set(cfg.providerId);
-    voiceConfigured.set(cfg.hasKey);
-    voiceConfiguredProviders.set(cfg.configuredProviders);
+    voiceConfigured.set(Boolean(cfg.hasKey));
+    voiceConfiguredProviders.set(cfg.configuredProviders ?? {});
     voiceKeyHint.set(cfg.keyHint ?? "");
-    voiceId.set(cfg.voiceId);
+    voiceId.set(cfg.voiceId ?? "");
     if (voice) cascadedConfig.set(voice.cascadedConfigSnapshot());
+  };
+  const applyVoiceConfigResult = (result: unknown) => {
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      void (result as Promise<VoiceConfigurationSnapshot | undefined>)
+        .then((cfg) => {
+          if (!alive) return;
+          const resolved =
+            cfg && typeof cfg.providerId === "string" ? cfg : voice?.configuration();
+          syncVoiceConfig(resolved);
+          if (voice) voiceState.set(voice.snapshot());
+        })
+        .catch(() => {});
+      return;
+    }
+    if (result && typeof (result as VoiceConfigurationSnapshot).providerId === "string") {
+      syncVoiceConfig(result as VoiceConfigurationSnapshot);
+    } else if (voice) {
+      syncVoiceConfig(voice.configuration());
+    }
   };
   let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
   let voiceMemoryObserver: VoiceMemoryObserver | undefined;
@@ -2671,7 +2691,7 @@ export function createAppStore() {
     isVoiceProviderConfigured: (providerId: string) =>
       providerId === voiceProviderId()
         ? voiceConfigured()
-        : Boolean(voiceConfiguredProviders()[providerId]),
+        : Boolean(voiceConfiguredProviders()?.[providerId]),
     voiceKeyHint: () => voiceKeyHint(),
     voiceId: () => voiceId(),
     voiceProviderId: () => voiceProviderId(),
@@ -2685,7 +2705,7 @@ export function createAppStore() {
         voiceProviderId.set(providerId);
         return;
       }
-      syncVoiceConfig(voice.selectProvider(providerId));
+      applyVoiceConfigResult(voice.selectProvider(providerId));
       voiceState.set(voice.snapshot());
     },
     cascadedConfig: () => cascadedConfig(),
@@ -2697,7 +2717,22 @@ export function createAppStore() {
     },
     updateCascadedConfig(patch: Partial<CascadedVoiceConfig>) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
-      syncVoiceConfig(voice.setCascadedConfig(patch));
+      const result = voice.setCascadedConfig(patch) as unknown;
+      if (result && typeof (result as Promise<unknown>).then === "function") {
+        void (result as Promise<CascadedVoiceConfigurationSnapshot | undefined>)
+          .then((snap) => {
+            if (!alive) return;
+            if (snap && typeof snap.asrMode === "string") {
+              cascadedConfig.set(snap);
+            } else if (voice) {
+              cascadedConfig.set(voice.cascadedConfigSnapshot());
+            }
+            if (voice) syncVoiceConfig(voice.configuration());
+          })
+          .catch(() => {});
+        return;
+      }
+      syncVoiceConfig(result as VoiceConfigurationSnapshot);
     },
     async refreshCascadedModels() {
       if (!voice) return null;
@@ -2820,18 +2855,15 @@ export function createAppStore() {
     },
     configureVoice(key: string) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
-      voice.configure(key);
-      syncVoiceConfig(voice.configuration());
+      applyVoiceConfigResult(voice.configure(key));
     },
     clearVoiceCredentials() {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
-      voice.clearCredentials();
-      syncVoiceConfig(voice.configuration());
+      applyVoiceConfigResult(voice.clearCredentials());
     },
     configureVoiceId(id: string) {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
-      voice.configureVoiceId(id);
-      syncVoiceConfig(voice.configuration());
+      applyVoiceConfigResult(voice.configureVoiceId(id));
     },
     agentToolInventory: () => ({
       voice: voice?.toolInventory(),

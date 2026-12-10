@@ -227,18 +227,38 @@ export async function dispatchWorkerRpc(
       return voice.configuration();
     case "voice.setCascadedConfig":
       await voice.setCascadedConfig(params.patch);
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.cascadedConfigSnapshot();
     case "voice.downloadCascadedModel":
       await voice.downloadCascadedModel(params.modelId);
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.cascadedModelsStatus();
     case "voice.cancelCascadedModelDownload":
       await voice.cancelCascadedModelDownload(params.modelId);
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.cascadedModelsStatus();
     case "voice.deleteCascadedModel":
       await voice.deleteCascadedModel(params.modelId);
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.cascadedModelsStatus();
     case "voice.releaseCascadedModelMemory":
       await voice.releaseCascadedModelMemory();
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.cascadedModelsStatus();
     case "voice.setWakeOrientationEnabled":
       runtime.wakeOrientation.setEnabled(Boolean(params.enabled));
