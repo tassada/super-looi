@@ -9,6 +9,7 @@ export interface VslamMapCanvasProps {
   tapToGoMode: () => boolean;
   zoomScale?: () => number;
   onTapWorld?: (x: number, y: number) => void;
+  onCancelTapToGo?: () => void;
   onPressPlace?: (place: EbcPlaceEntry) => void;
 }
 
@@ -49,9 +50,11 @@ function worldToCanvas(
   grid: NonNullable<EbcMapSnapshotResponse["grid"]>,
   rect: MapViewportRect,
 ): { px: number; py: number } {
-  const res = grid.resolution_m > 0 ? grid.resolution_m : 0.05;
-  const gx = (wx - grid.origin_x_m) / res;
-  const gy = (wy - grid.origin_y_m) / res;
+  const res = Number.isFinite(grid.resolution_m) && grid.resolution_m > 0 ? grid.resolution_m : 0.05;
+  const ox = Number.isFinite(grid.origin_x_m) ? grid.origin_x_m : 0;
+  const oy = Number.isFinite(grid.origin_y_m) ? grid.origin_y_m : 0;
+  const gx = (wx - ox) / res;
+  const gy = (wy - oy) / res;
   const u = grid.width > 0 ? gx / grid.width : 0.5;
   const v = grid.height > 0 ? 1 - gy / grid.height : 0.5;
   return {
@@ -67,15 +70,18 @@ function canvasToWorld(
   rect: MapViewportRect,
 ): { wx: number; wy: number } | null {
   if (rect.w <= 0 || rect.h <= 0 || grid.width <= 0 || grid.height <= 0) return null;
+  const ox = grid.origin_x_m;
+  const oy = grid.origin_y_m;
+  if (!Number.isFinite(ox) || !Number.isFinite(oy)) return null;
   const u = (px - rect.x) / rect.w;
   const v = (py - rect.y) / rect.h;
   if (u < 0 || u > 1 || v < 0 || v > 1) return null;
-  const res = grid.resolution_m > 0 ? grid.resolution_m : 0.05;
+  const res = Number.isFinite(grid.resolution_m) && grid.resolution_m > 0 ? grid.resolution_m : 0.05;
   const gx = u * grid.width;
   const gy = (1 - v) * grid.height;
   return {
-    wx: Number((grid.origin_x_m + gx * res).toFixed(3)),
-    wy: Number((grid.origin_y_m + gy * res).toFixed(3)),
+    wx: Number((ox + gx * res).toFixed(3)),
+    wy: Number((oy + gy * res).toFixed(3)),
   };
 }
 
@@ -205,8 +211,9 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
           cx.strokeRect(rect.x, rect.y, rect.w, rect.h);
           cx.restore();
 
-          // Nav goal ring
-          const goal = snap.nav_goal;
+          // Active nav goal ring (strictly active_nav_goal; never render historical canceled/succeeded goals)
+          const goal =
+            snap.active_nav_goal !== undefined ? snap.active_nav_goal : snap.nav_goal;
           if (goal && typeof goal.x === "number" && typeof goal.y === "number") {
             const gp = worldToCanvas(goal.x, goal.y, snap.grid, rect);
             cx.save();
@@ -303,6 +310,33 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
               );
             }}
           </Each>
+        </View>
+      </If>
+
+      {/* Tap-to-go armed anti-misclick prompt pill */}
+      <If when={props.tapToGoMode() && props.isX5Mode() && props.connected()}>
+        <View
+          testID="vslam-taptogo-armed-banner"
+          class="absolute top-2.5 left-0 right-0 items-center px-4"
+          style={{ pointerEvents: "box-none" }}
+        >
+          <View
+            class="flex-row items-center gap-2 rounded-full bg-primary px-3.5 py-1.5"
+            style={{ pointerEvents: "auto" }}
+          >
+            <Text class="text-primary-foreground text-[11px] font-semibold">
+              点图去哪已开启：点击地图任意空白处出发
+            </Text>
+            <If when={Boolean(props.onCancelTapToGo)}>
+              <Button
+                testID="vslam-taptogo-armed-cancel"
+                onPress={() => props.onCancelTapToGo?.()}
+                class="px-2 py-0.5 rounded-full bg-stage-bg active:opacity-75"
+              >
+                <Text class="text-stage-fg text-[10px] font-semibold">取消</Text>
+              </Button>
+            </If>
+          </View>
         </View>
       </If>
 

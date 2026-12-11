@@ -4,11 +4,19 @@ import { Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import type {
   DeepanoBotSpeedGear,
+  EbcCapabilities,
   EbcMapSnapshotResponse,
   EbcMapStatus,
   EbcPersonEntry,
   EbcPlaceEntry,
+  EbcStackCatalogItem,
+  EbcStackStatusResponse,
 } from "../plugins/petrobot-x5/contracts";
+import {
+  formatX5ErrorMessage,
+  getSnapshotCrcToken,
+  mergeMapSnapshot,
+} from "../runtime/x5-mgmt-client";
 import {
   HorizontalValueSlider,
   SteplessWheel,
@@ -66,7 +74,7 @@ function BatteryIcon(props: { percent: number | null; externalPower: boolean }) 
   );
 }
 
-const QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+const FALLBACK_QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
   { id: "COMPANION_INTERACT", label: "伴侣" },
   { id: "LIFELONG_EXPLORE_EXHAUSTIVE", label: "全覆盖" },
   { id: "LIFELONG_EXPLORE_REIMPL", label: "前沿" },
@@ -74,6 +82,11 @@ const QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }
   { id: "MANUAL_MAP", label: "手动" },
   { id: "NAV_LOCALIZE", label: "巡航" },
   { id: "IDLE", label: "待机" },
+];
+
+const FALLBACK_STACK_CATALOG: ReadonlyArray<EbcStackCatalogItem> = [
+  { id: "FAST_1MS", label: "1m/s 高速建图栈", short_label: "1m/s 高速", cruise_speed_mps: 1.0, camera_hz: 10.0, is_default: true },
+  { id: "HOME_6HZ", label: "6Hz 家庭常驻栈", short_label: "6Hz 家庭", cruise_speed_mps: 0.5, camera_hz: 6.0, is_default: false },
 ];
 
 const SPEED_GEARS: ReadonlyArray<{
@@ -117,12 +130,15 @@ export function BodySpaceView(props: {
   const mapZoom = signal(1);
   const mapSnapshot = signal<EbcMapSnapshotResponse | null>(null);
   const mapStatus = signal<EbcMapStatus | null>(null);
+  const stackStatus = signal<EbcStackStatusResponse | null>(null);
+  const robotCaps = signal<EbcCapabilities | null>(null);
   const activeSpeedGear = signal<DeepanoBotSpeedGear>("high");
   const mgmtBanner = signal<string | null>(null);
   const mgmtBusy = signal(false);
   const resetConfirmOpen = signal(false);
   const markPlaceOpen = signal(false);
   const markPlaceName = signal("");
+  let lastJoystickBlockedHintAt = 0;
 
   // Tab 2 Places & Persons states
   const placesList = signal<EbcPlaceEntry[]>([]);
@@ -172,12 +188,14 @@ export function BodySpaceView(props: {
     mgmtBanner.set(msg);
   };
 
-  // X5 Management API helpers
+  // X5 Management API helpers (strictly via typed props.store.x5Mgmt — zero raw /api paths in UI)
   const refreshMapStatusAndPolicy = async () => {
     if (!isX5Ws() || !status().connected) return;
-    const [msRes, polRes] = await Promise.all([
-      props.store.requestX5Http<EbcMapStatus>("GET", "/api/mgmt/v1/map/status"),
-      props.store.requestX5Http<{ policy?: { speed_gear?: string } }>("GET", "/api/mgmt/v1/policy"),
+    const [msRes, polRes, stackRes, capsRes] = await Promise.all([
+      props.store.x5Mgmt.getMapStatus(),
+      props.store.x5Mgmt.getPolicy(),
+      props.store.x5Mgmt.getStack(),
+      props.store.x5Mgmt.getCapabilities(),
     ]);
     if (msRes.ok && msRes.data) {
       mapStatus.set(msRes.data);
@@ -186,19 +204,25 @@ export function BodySpaceView(props: {
     if (gear === "gentle" || gear === "standard" || gear === "agile" || gear === "high") {
       activeSpeedGear.set(gear);
     }
+    if (stackRes.ok && stackRes.data) {
+      stackStatus.set(stackRes.data);
+    }
+    if (capsRes.ok && capsRes.data) {
+      robotCaps.set(capsRes.data);
+    }
   };
 
   const refreshPlacesAndPersons = async () => {
     if (!isX5Ws() || !status().connected) return;
     const [pRes, uRes] = await Promise.all([
-      props.store.requestX5Http<{ places?: EbcPlaceEntry[] }>("GET", "/api/mgmt/v1/places"),
-      props.store.requestX5Http<{ persons?: EbcPersonEntry[] }>("GET", "/api/mgmt/v1/persons"),
+      props.store.x5Mgmt.listPlaces(),
+      props.store.x5Mgmt.listPersons(),
     ]);
     if (pRes.ok && Array.isArray(pRes.data?.places)) {
-      placesList.set(pRes.data!.places!);
+      placesList.set([...pRes.data.places]);
     }
     if (uRes.ok && Array.isArray(uRes.data?.persons)) {
-      personsList.set(uRes.data!.persons!);
+      personsList.set([...uRes.data.persons]);
     }
   };
 
@@ -206,16 +230,36 @@ export function BodySpaceView(props: {
     if (!isX5Ws() || !status().connected) return;
     mgmtBusy.set(true);
     try {
-      const res = await props.store.requestX5Http<{ ok?: boolean; active_mode?: string; error?: string }>(
-        "POST",
-        "/api/mgmt/v1/map/mode",
-        { mode },
-      );
+      const res = await props.store.x5Mgmt.setMapMode(mode);
       if (res.ok && res.data?.ok !== false) {
-        showMgmtBanner(`已切换至 ${mode}`);
+        showMgmtBanner(`已切换至 ${res.data?.active_mode || mode}`);
         await refreshMapStatusAndPolicy();
       } else {
-        showMgmtBanner(res.data?.error || `模式切换失败 (${res.status})`);
+        showMgmtBanner(formatX5ErrorMessage(res, "模式切换失败"));
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const selectVisualStack = async (stackKind: string) => {
+    if (!isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.x5Mgmt.selectStack(stackKind);
+      if (res.ok && res.data?.ok !== false) {
+        if (res.data?.stack) {
+          stackStatus.set(res.data.stack);
+        }
+        mapSnapshot.set(null);
+        showMgmtBanner(
+          res.data?.starting
+            ? `正在切换视觉栈至 ${stackKind}，请稍候约 30 秒…`
+            : `视觉栈已处于 ${stackKind}`,
+        );
+        await refreshMapStatusAndPolicy();
+      } else {
+        showMgmtBanner(formatX5ErrorMessage(res, "视觉栈切换失败"));
       }
     } finally {
       mgmtBusy.set(false);
@@ -227,17 +271,13 @@ export function BodySpaceView(props: {
     mgmtBusy.set(true);
     resetConfirmOpen.set(false);
     try {
-      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
-        "POST",
-        "/api/mgmt/v1/map/reset",
-        { confirm: "RESET_MAP" },
-      );
+      const res = await props.store.x5Mgmt.resetMap();
       if (res.ok && res.data?.ok !== false) {
         mapSnapshot.set(null);
-        showMgmtBanner("地图已重置，可开始自动探索或手动遥控建图");
+        showMgmtBanner("地图已重置（保持当前视觉栈），重启完成后可开始建图");
         await refreshMapStatusAndPolicy();
       } else {
-        showMgmtBanner(res.data?.error || `重置地图失败 (${res.status})`);
+        showMgmtBanner(formatX5ErrorMessage(res, "重置地图失败"));
       }
     } finally {
       mgmtBusy.set(false);
@@ -249,11 +289,7 @@ export function BodySpaceView(props: {
     if (!name || !isX5Ws() || !status().connected) return;
     mgmtBusy.set(true);
     try {
-      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
-        "POST",
-        "/api/mgmt/v1/places",
-        { name, use_current_pose: true },
-      );
+      const res = await props.store.x5Mgmt.upsertCurrentPosePlace(name);
       if (res.ok && res.data?.ok !== false) {
         markPlaceName.set("");
         newPlaceName.set("");
@@ -261,7 +297,7 @@ export function BodySpaceView(props: {
         showMgmtBanner(`已标记地点「${name}」`);
         await refreshPlacesAndPersons();
       } else {
-        showMgmtBanner(res.data?.error || `保存地点失败 (${res.status})`);
+        showMgmtBanner(formatX5ErrorMessage(res, "保存地点失败"));
       }
     } finally {
       mgmtBusy.set(false);
@@ -270,36 +306,59 @@ export function BodySpaceView(props: {
 
   const navigateToPlace = async (placeName: string) => {
     if (!isX5Ws() || !status().connected) return;
-    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
-      "POST",
-      "/api/ebc/v1/intent",
-      { intent: "goto", place_name: placeName },
-    );
-    showMgmtBanner(
-      res.ok && res.data?.accepted !== false
-        ? `正在前往「${placeName}」`
-        : res.data?.reason || `导航指令未受理 (${res.status})`,
-    );
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.x5Mgmt.navGoto({ place_name: placeName });
+      if (res.ok && res.data?.ok !== false && res.data?.accepted !== false) {
+        showMgmtBanner(`正在前往「${placeName}」（已自动切至巡航定位）`);
+      } else {
+        showMgmtBanner(formatX5ErrorMessage(res, "前往地点未受理"));
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
   };
 
   const navigateToWorldXY = async (x: number, y: number) => {
     if (!isX5Ws() || !status().connected) return;
     tapToGoMode.set(false);
-    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
-      "POST",
-      "/api/ebc/v1/intent",
-      { intent: "goto_xy", x, y },
-    );
-    showMgmtBanner(
-      res.ok && res.data?.accepted !== false
-        ? `已下发目标点 (${x.toFixed(2)}, ${y.toFixed(2)})`
-        : res.data?.reason || `目标点导航未受理 (${res.status})`,
-    );
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.x5Mgmt.navGoto({ x, y });
+      if (res.ok && res.data?.ok !== false && res.data?.accepted !== false) {
+        showMgmtBanner(`已出发前往 (${x.toFixed(2)}, ${y.toFixed(2)})`);
+      } else {
+        showMgmtBanner(formatX5ErrorMessage(res, "点图导航未受理"));
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const cancelActiveNav = async () => {
+    if (!isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.x5Mgmt.navCancel("app_user_cancel");
+      if (res.ok && res.data?.ok !== false) {
+        mapSnapshot.update((prev) =>
+          prev ? { ...prev, active_nav_goal: null, nav_goal: null } : prev,
+        );
+        showMgmtBanner("已取消当前导航任务");
+      } else {
+        showMgmtBanner(formatX5ErrorMessage(res, "取消导航失败"));
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
   };
 
   const deletePlace = async (placeName: string) => {
     if (!isX5Ws() || !status().connected) return;
-    await props.store.requestX5Http("DELETE", `/api/mgmt/v1/places/${encodeURIComponent(placeName)}`);
+    const res = await props.store.x5Mgmt.deletePlace(placeName);
+    if (!res.ok) {
+      showMgmtBanner(formatX5ErrorMessage(res, "删除地点失败"));
+    }
     await refreshPlacesAndPersons();
   };
 
@@ -308,17 +367,13 @@ export function BodySpaceView(props: {
     if (!displayName || !isX5Ws() || !status().connected) return;
     mgmtBusy.set(true);
     try {
-      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
-        "POST",
-        "/api/mgmt/v1/persons/enroll",
-        { display_name: displayName },
-      );
+      const res = await props.store.x5Mgmt.enrollPerson(displayName);
       if (res.ok && res.data?.ok !== false) {
         newPersonName.set("");
         showMgmtBanner(`已发起人员登记「${displayName}」`);
         await refreshPlacesAndPersons();
       } else {
-        showMgmtBanner(res.data?.error || `登记人员失败 (${res.status})`);
+        showMgmtBanner(formatX5ErrorMessage(res, "登记人员失败"));
       }
     } finally {
       mgmtBusy.set(false);
@@ -327,32 +382,31 @@ export function BodySpaceView(props: {
 
   const followPerson = async (person: EbcPersonEntry) => {
     if (!isX5Ws() || !status().connected) return;
-    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
-      "POST",
-      "/api/ebc/v1/intent",
-      { intent: "follow_person", person_id: person.id },
-    );
-    showMgmtBanner(
-      res.ok && res.data?.accepted !== false
-        ? `开始跟随「${person.name || person.id}」`
-        : res.data?.reason || "跟随指令未受理",
-    );
+    const res = await props.store.x5Mgmt.followPerson(person.id);
+    if (res.ok && res.data?.accepted !== false && res.data?.ok !== false) {
+      showMgmtBanner(`开始跟随「${person.name || person.id}」`);
+    } else {
+      showMgmtBanner(formatX5ErrorMessage(res, "跟随指令未受理"));
+    }
   };
 
   const deletePerson = async (personId: string) => {
     if (!isX5Ws() || !status().connected) return;
-    await props.store.requestX5Http("DELETE", `/api/mgmt/v1/persons/${encodeURIComponent(personId)}`);
+    const res = await props.store.x5Mgmt.deletePerson(personId);
+    if (!res.ok) {
+      showMgmtBanner(formatX5ErrorMessage(res, "删除人员失败"));
+    }
     await refreshPlacesAndPersons();
   };
 
   const setSpeedGear = async (gear: DeepanoBotSpeedGear) => {
     activeSpeedGear.set(gear);
     if (!isX5Ws() || !status().connected) return;
-    const res = await props.store.requestX5Http<{ ok?: boolean }>("PUT", "/api/mgmt/v1/policy", {
-      speed_gear: gear,
-    });
-    if (res.ok) {
+    const res = await props.store.x5Mgmt.updatePolicy({ speed_gear: gear });
+    if (res.ok && res.data?.ok !== false) {
       showMgmtBanner(`速度档位已设为 ${gear}`);
+    } else {
+      showMgmtBanner(formatX5ErrorMessage(res, "速度档位同步失败"));
     }
   };
 
@@ -392,15 +446,17 @@ export function BodySpaceView(props: {
       if (disposed || inFlight) return;
       inFlight = true;
       try {
-        const qs = lastCrc
-          ? `/api/mgmt/v1/map/snapshot?format=json&max_dim=512&since_crc=${encodeURIComponent(lastCrc)}`
-          : "/api/mgmt/v1/map/snapshot?format=json&max_dim=512";
-        const res = await props.store.requestX5Http<EbcMapSnapshotResponse>("GET", qs);
+        const res = await props.store.x5Mgmt.getMapSnapshot({
+          sinceCrc: lastCrc || undefined,
+          maxDim: 512,
+        });
         if (disposed) return;
         if (res.status === 304) return;
         if (res.ok && res.data) {
-          if (res.data.crc32) lastCrc = res.data.crc32;
-          mapSnapshot.set(res.data);
+          const merged = mergeMapSnapshot(mapSnapshot(), res.data);
+          const nextCrc = getSnapshotCrcToken(merged);
+          if (nextCrc) lastCrc = nextCrc;
+          mapSnapshot.set(merged);
         }
       } finally {
         inFlight = false;
@@ -609,15 +665,70 @@ export function BodySpaceView(props: {
     return "w-2 h-2 rounded-full bg-muted-foreground";
   };
 
-  const currentMode = () => mapStatus()?.active_mode || "COMPANION_INTERACT";
+  const quickModes = () => {
+    const catalog = robotCaps()?.mode_catalog;
+    if (Array.isArray(catalog) && catalog.length > 0) {
+      return catalog.map((m) => ({
+        id: m.id,
+        label: m.short_label || m.label,
+      }));
+    }
+    return FALLBACK_QUICK_MODES;
+  };
+
+  const availableStacks = (): readonly EbcStackCatalogItem[] => {
+    const fromStack = stackStatus()?.available_stacks;
+    if (Array.isArray(fromStack) && fromStack.length > 0) return fromStack;
+    const fromCaps = robotCaps()?.available_stacks;
+    if (Array.isArray(fromCaps) && fromCaps.length > 0) return fromCaps;
+    return FALLBACK_STACK_CATALOG;
+  };
+
+  const currentMode = () =>
+    mapSnapshot()?.active_mode ||
+    stackStatus()?.active_mode ||
+    mapStatus()?.active_mode ||
+    "COMPANION_INTERACT";
+
+  const currentStackKind = () =>
+    mapSnapshot()?.stack_kind ||
+    stackStatus()?.stack_kind ||
+    robotCaps()?.default_stack_kind ||
+    "FAST_1MS";
+
+  const currentStackShortLabel = () => {
+    const kind = currentStackKind();
+    const hit = availableStacks().find((s) => s.id === kind);
+    return hit?.short_label || hit?.label || kind;
+  };
+
+  const companionPermitted = () => {
+    const snap = mapSnapshot();
+    if (snap && typeof snap.companion_permitted === "boolean") {
+      return snap.companion_permitted;
+    }
+    const cur = currentMode().toUpperCase();
+    const entry = robotCaps()?.mode_catalog?.find((m) => m.id.toUpperCase() === cur);
+    if (entry && typeof entry.allows_companion_motion === "boolean") {
+      return entry.allows_companion_motion;
+    }
+    return true;
+  };
+
+  const activeNavGoal = () => mapSnapshot()?.active_nav_goal ?? null;
+
   const isMappingMode = () => {
-    const m = currentMode().toUpperCase();
+    const cur = currentMode().toUpperCase();
+    const entry = robotCaps()?.mode_catalog?.find((m) => m.id.toUpperCase() === cur);
+    if (entry && typeof entry.is_mapping === "boolean") {
+      return entry.is_mapping;
+    }
     return (
-      m === "MANUAL_MAP" ||
-      m === "LIFELONG_EXPLORE" ||
-      m === "LIFELONG_EXPLORE_REIMPL" ||
-      m === "LIFELONG_EXPLORE_EXHAUSTIVE" ||
-      m.includes("EXPLORE")
+      cur === "MANUAL_MAP" ||
+      cur === "LIFELONG_EXPLORE" ||
+      cur === "LIFELONG_EXPLORE_REIMPL" ||
+      cur === "LIFELONG_EXPLORE_EXHAUSTIVE" ||
+      cur.includes("EXPLORE")
     );
   };
   const isEmptyMap = () => {
@@ -629,6 +740,23 @@ export function BodySpaceView(props: {
   };
   const mapNodesCount = () =>
     mapSnapshot()?.map_nodes_count ?? mapStatus()?.map_nodes_count ?? 0;
+
+  const handleWheelVectorChange = (speed: number, turn: number) => {
+    wheelDraft.set({ speed, turn });
+    void props.store.setBodyDriveVector(speed, turn);
+    if (
+      (Math.abs(speed) > 10 || Math.abs(turn) > 10) &&
+      isX5Ws() &&
+      status().connected &&
+      !companionPermitted()
+    ) {
+      const now = Date.now();
+      if (now - lastJoystickBlockedHintAt > 2500) {
+        lastJoystickBlockedHintAt = now;
+        showMgmtBanner(`当前处于 ${currentMode()} 模式，手动伴侣摇杆已锁定，请切回「伴侣」模式`);
+      }
+    }
+  };
 
   const wide = () => windowSize().width >= 600;
   const hudWidth = () => {
@@ -661,26 +789,90 @@ export function BodySpaceView(props: {
         tapToGoMode={() => tapToGoMode()}
         zoomScale={() => mapZoom()}
         onTapWorld={(x, y) => void navigateToWorldXY(x, y)}
+        onCancelTapToGo={() => tapToGoMode.set(false)}
         onPressPlace={(place) => void navigateToPlace(place.name)}
       />
 
       {/* 2. Top-Left Floating Status & Empty-Map Onboarding Card (toggleable via mapOverlaysHidden) */}
       <View
         class="absolute top-2.5 left-2.5 gap-2"
-        style={{ zIndex: 25, maxWidth: wide() ? 320 : 250, pointerEvents: "box-none" }}
+        style={{ zIndex: 25, maxWidth: wide() ? 336 : 264, pointerEvents: "box-none" }}
       >
         <If
           when={!mapOverlaysHidden()}
           else={
-            <Button
-              testID="body-map-overlays-toggle"
-              accessibilityLabel="显示地图浮层"
-              onPress={toggleMapOverlays}
-              style={{ pointerEvents: "auto" }}
-              class="self-start min-h-8 px-3 rounded-full bg-glass-bg border border-stage-pill-border items-center justify-center active:opacity-75"
-            >
-              <Text class="text-stage-fg text-[11px] font-semibold">显示浮层</Text>
-            </Button>
+            <View class="gap-1.5" style={{ pointerEvents: "box-none" }}>
+              <View class="flex-row flex-wrap items-center gap-1.5" style={{ pointerEvents: "box-none" }}>
+                <Button
+                  testID="body-map-overlays-toggle"
+                  accessibilityLabel="显示地图浮层"
+                  onPress={toggleMapOverlays}
+                  style={{ pointerEvents: "auto" }}
+                  class="min-h-8 px-3 rounded-full bg-glass-bg border border-stage-pill-border items-center justify-center active:opacity-75"
+                >
+                  <Text class="text-stage-fg text-[11px] font-semibold">显示浮层</Text>
+                </Button>
+                <If when={isX5Ws()}>
+                  <Button
+                    testID="body-map-taptogo-hidden-btn"
+                    selected={tapToGoMode()}
+                    disabled={!status().connected || !mapSnapshot()?.grid}
+                    onPress={() => tapToGoMode.update((v) => !v)}
+                    style={{ pointerEvents: "auto" }}
+                    class={
+                      tapToGoMode()
+                        ? "min-h-8 px-3 rounded-full bg-primary items-center justify-center active:opacity-75"
+                        : "min-h-8 px-3 rounded-full bg-glass-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                    }
+                  >
+                    <Text
+                      class={
+                        tapToGoMode()
+                          ? "text-primary-foreground text-[11px] font-semibold"
+                          : "text-stage-fg text-[11px] font-semibold"
+                      }
+                    >
+                      {tapToGoMode() ? t("tapToNavigateActive") : t("tapToNavigate")}
+                    </Text>
+                  </Button>
+                </If>
+                <If when={isX5Ws() && activeNavGoal() !== null}>
+                  <Button
+                    testID="body-map-cancel-nav-hidden-btn"
+                    disabled={mgmtBusy()}
+                    onPress={() => void cancelActiveNav()}
+                    style={{ pointerEvents: "auto" }}
+                    class="min-h-8 px-3 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-destructive-foreground text-[11px] font-semibold">
+                      取消导航
+                    </Text>
+                  </Button>
+                </If>
+              </View>
+              <If when={mgmtBanner() !== null}>
+                <View
+                  class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
+                  style={{ pointerEvents: "auto" }}
+                >
+                  <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
+                    {mgmtBanner() ?? ""}
+                  </Text>
+                  <If when={isX5Ws() && status().connected && !companionPermitted()}>
+                    <Button
+                      disabled={mgmtBusy()}
+                      onPress={() => void switchRobotMode("COMPANION_INTERACT")}
+                      class="px-2 py-0.5 rounded-full bg-primary active:opacity-75"
+                    >
+                      <Text class="text-primary-foreground text-[10px] font-semibold">切至伴侣</Text>
+                    </Button>
+                  </If>
+                  <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
+                    <Text class="text-stage-pill-muted text-[11px]">×</Text>
+                  </Button>
+                </View>
+              </If>
+            </View>
           }
         >
           <View
@@ -720,7 +912,14 @@ export function BodySpaceView(props: {
                 <Text class="text-stage-fg text-[10px] font-medium">隐藏浮层</Text>
               </Button>
             </View>
-            <View class="flex-row items-center gap-2">
+            <View class="flex-row flex-wrap items-center gap-1.5">
+              <If when={isX5Ws() && status().connected}>
+                <View class="px-1.5 py-0.5 rounded-full bg-stage-tile border border-stage-pill-border">
+                  <Text class="text-stage-fg text-[10px] font-semibold">
+                    {currentStackShortLabel()}
+                  </Text>
+                </View>
+              </If>
               <Text class="text-stage-pill-muted text-[11px]" style={{ numberOfLines: 1 }}>
                 {`${statusLabel()} · ${currentMode()}`}
               </Text>
@@ -822,6 +1021,15 @@ export function BodySpaceView(props: {
               <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
                 {mgmtBanner() ?? ""}
               </Text>
+              <If when={isX5Ws() && status().connected && !companionPermitted()}>
+                <Button
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("COMPANION_INTERACT")}
+                  class="px-2 py-0.5 rounded-full bg-primary active:opacity-75"
+                >
+                  <Text class="text-primary-foreground text-[10px] font-semibold">切至伴侣</Text>
+                </Button>
+              </If>
               <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
                 <Text class="text-stage-pill-muted text-[11px]">×</Text>
               </Button>
@@ -946,6 +1154,16 @@ export function BodySpaceView(props: {
                 {tapToGoMode() ? t("tapToNavigateActive") : t("tapToNavigate")}
               </Text>
             </Button>
+            <If when={activeNavGoal() !== null}>
+              <Button
+                testID="body-map-cancel-nav-btn"
+                disabled={mgmtBusy()}
+                onPress={() => void cancelActiveNav()}
+                class="h-8 px-2.5 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-destructive-foreground text-[11px] font-semibold">取消导航</Text>
+              </Button>
+            </If>
             <Button
               testID="body-map-mark-btn"
               disabled={!status().connected}
@@ -1022,8 +1240,7 @@ export function BodySpaceView(props: {
                 resetToken={wheelResetToken()}
                 size={cockpitWheelSize()}
                 onVectorChange={(speed, turn) => {
-                  wheelDraft.set({ speed, turn });
-                  void props.store.setBodyDriveVector(speed, turn);
+                  handleWheelVectorChange(speed, turn);
                 }}
                 onRelease={() => {
                   wheelDraft.set(null);
@@ -1084,10 +1301,10 @@ export function BodySpaceView(props: {
               </Button>
             </View>
 
-            {/* Quick Mode Pills (X5 only) */}
+            {/* Quick Mode Pills (X5 only, driven by Robot capabilities.mode_catalog) */}
             <If when={isX5Ws()}>
               <View class="flex-row flex-wrap items-center gap-1">
-                <Each of={QUICK_MODES} key={(m) => m.id}>
+                <Each of={quickModes()} key={(m) => m.id}>
                   {(m) => {
                     const active = () => currentMode().toUpperCase() === m().id;
                     return (
@@ -1130,8 +1347,7 @@ export function BodySpaceView(props: {
                     resetToken={wheelResetToken()}
                     size={cockpitWheelSize()}
                     onVectorChange={(speed, turn) => {
-                      wheelDraft.set({ speed, turn });
-                      void props.store.setBodyDriveVector(speed, turn);
+                      handleWheelVectorChange(speed, turn);
                     }}
                     onRelease={() => {
                       wheelDraft.set(null);
@@ -1539,6 +1755,55 @@ export function BodySpaceView(props: {
           </View>
         </If>
       </View>
+
+      {/* Visual Runtime Stack Card (Robot SSOT /api/mgmt/v1/stack, default FAST_1MS) */}
+      <If when={isX5Ws()}>
+        <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-foreground text-sm font-semibold">视觉运行栈（默认 1m/s 高速）</Text>
+            <Text class="text-muted-foreground text-xs">{currentStackShortLabel()}</Text>
+          </View>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Each of={availableStacks()} key={(stk) => stk.id}>
+              {(stk) => {
+                const active = () => currentStackKind() === stk().id;
+                return (
+                  <Button
+                    testID={`body-stack-${stk().id}`}
+                    selected={active()}
+                    disabled={!status().connected || mgmtBusy()}
+                    onPress={() => void selectVisualStack(stk().id)}
+                    class={
+                      active()
+                        ? "flex-1 min-w-32 min-h-11 rounded-xl bg-primary items-center justify-center px-2.5 py-1.5 active:opacity-75 disabled:opacity-40"
+                        : "flex-1 min-w-32 min-h-11 rounded-xl border border-border bg-muted items-center justify-center px-2.5 py-1.5 active:opacity-75 disabled:opacity-40"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-primary-foreground text-xs font-semibold"
+                          : "text-foreground text-xs font-medium"
+                      }
+                    >
+                      {stk().short_label || stk().label}
+                    </Text>
+                    <Text
+                      class={
+                        active()
+                          ? "text-primary-foreground text-[10px]"
+                          : "text-muted-foreground text-[10px]"
+                      }
+                    >
+                      {`${stk().cruise_speed_mps ?? 1.0}m/s · ${stk().camera_hz ?? 10}Hz`}
+                    </Text>
+                  </Button>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+      </If>
 
       {/* Speed Gear Card (Default High 1.0 m/s) */}
       <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">

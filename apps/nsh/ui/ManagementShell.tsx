@@ -522,7 +522,7 @@ export function ManagementShell(props: {
               onPress={() => {
                 void props.store.stopBody(true);
                 if (props.store.bodyStatus().mode === "x5_ws") {
-                  void props.store.requestX5Http("POST", "/api/ebc/v1/estop", {});
+                  void props.store.x5Mgmt.triggerEstop();
                 }
               }}
               class="min-h-11 px-3 rounded-full bg-destructive items-center justify-center active:opacity-75"

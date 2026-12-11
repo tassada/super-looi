@@ -199,28 +199,99 @@ export interface EbcMapStatus {
   readonly ai_furniture_count?: number;
 }
 
+export interface EbcNavGoalState {
+  readonly goal_id?: string;
+  readonly x?: number;
+  readonly y?: number;
+  readonly yaw?: number;
+  readonly label?: string;
+  readonly name?: string;
+  readonly frame_id?: string;
+  readonly status?: string;
+  readonly started_at?: number;
+  readonly finished_at?: number;
+  readonly cancel_reason?: string;
+}
+
+export interface EbcStackCatalogItem {
+  readonly id: string;
+  readonly label: string;
+  readonly short_label?: string;
+  readonly preset?: string;
+  readonly cruise_speed_mps?: number;
+  readonly camera_hz?: number;
+  readonly supports_slam?: boolean;
+  readonly supports_nav?: boolean;
+  readonly supports_explore?: boolean;
+  readonly supports_roam?: boolean;
+  readonly db_name?: string;
+  readonly is_default?: boolean;
+}
+
+export interface EbcStackStatusResponse {
+  readonly ok?: boolean;
+  readonly stack_kind: string;
+  readonly label?: string;
+  readonly short_label?: string;
+  readonly running?: boolean;
+  readonly transitioning?: boolean;
+  readonly transition_label?: string;
+  readonly active_mode?: string;
+  readonly guard_state?: string;
+  readonly cruise_speed_mps?: number;
+  readonly camera_hz?: number;
+  readonly db_path?: string;
+  readonly supports_slam?: boolean;
+  readonly supports_nav?: boolean;
+  readonly supports_explore?: boolean;
+  readonly supports_roam?: boolean;
+  readonly default_stack_kind?: string;
+  readonly available_stacks?: readonly EbcStackCatalogItem[];
+}
+
+export interface EbcModeCatalogEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly short_label?: string;
+  readonly category?: string;
+  readonly slam_intent?: string;
+  readonly is_mapping?: boolean;
+  readonly is_explore?: boolean;
+  readonly allows_companion_motion?: boolean;
+}
+
 export interface EbcMapSnapshotGrid {
   readonly width: number;
   readonly height: number;
   readonly resolution_m: number;
   readonly origin_x_m: number;
   readonly origin_y_m: number;
-  readonly origin_yaw_rad: number;
+  readonly origin_yaw_rad?: number;
 }
 
 export interface EbcMapSnapshotResponse {
   readonly ok: boolean;
   readonly has_map: boolean;
+  readonly unchanged?: boolean;
   readonly not_modified?: boolean;
+  readonly crc?: number | string;
   readonly crc32?: string;
   readonly ts_ms?: number;
   readonly source?: string;
+  readonly stack_kind?: string;
+  readonly active_mode?: string;
+  readonly guard_state?: string;
+  readonly slam_intent?: string;
+  readonly companion_permitted?: boolean;
   readonly map_nodes_count?: number;
   readonly is_empty_map?: boolean;
+  readonly empty_map_threshold?: number;
   readonly grid?: EbcMapSnapshotGrid | null;
   readonly robot_pose?: EbcMapPose;
   readonly places?: readonly EbcPlaceEntry[];
-  readonly nav_goal?: { readonly x?: number; readonly y?: number; readonly name?: string } | null;
+  readonly active_nav_goal?: EbcNavGoalState | null;
+  readonly last_nav_goal?: EbcNavGoalState | null;
+  readonly nav_goal?: EbcNavGoalState | null;
   readonly image_mime?: string;
   readonly image_data_uri?: string | null;
   readonly image_bytes?: number;
@@ -287,6 +358,9 @@ export interface EbcCapabilities {
   };
   readonly features?: readonly string[];
   readonly capabilities?: readonly string[];
+  readonly default_stack_kind?: string;
+  readonly available_stacks?: readonly EbcStackCatalogItem[];
+  readonly mode_catalog?: readonly EbcModeCatalogEntry[];
   readonly world_knowledge?: EbcWorldKnowledge;
 }
 

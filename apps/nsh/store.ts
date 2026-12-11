@@ -9,6 +9,7 @@ import type { CameraVideoState } from "./ui/CameraVideo";
 export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
 import { nativeErrorReason, uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
+import { createX5MgmtClient } from "./runtime/x5-mgmt-client";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
 export { INITIAL_LLM_SNAPSHOT };
@@ -3193,6 +3194,11 @@ export function createAppStore() {
     bodyActiveTab: () => bodyActiveTab(),
     setBodyActiveTab(tab: "cockpit" | "places_persons" | "capabilities") {
       bodyActiveTab.set(tab);
+    },
+    get x5Mgmt() {
+      return createX5MgmtClient((method, path, payload) =>
+        this.requestX5Http(method, path, payload),
+      );
     },
     async requestX5Http<T = Record<string, unknown>>(
       method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",

@@ -609,7 +609,9 @@ export class EbcClient {
       return {
         ok: true,
         has_map: true,
+        unchanged: true,
         not_modified: true,
+        crc: options.sinceCrc,
         crc32: options.sinceCrc,
         status: 304,
       };
@@ -627,6 +629,82 @@ export class EbcClient {
       has_map: Boolean(body.has_map),
       status,
     };
+  }
+
+  /** Query active visual runtime stack & available stack catalog (`GET /api/mgmt/v1/stack`). */
+  public async getStack(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      "/api/mgmt/v1/stack",
+      undefined,
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Switch visual runtime stack (`POST /api/mgmt/v1/stack/select`, default `FAST_1MS`). */
+  public async selectStack(
+    stackKind: string,
+    options?: { readonly forceRestart?: boolean; readonly signal?: AbortSignal },
+  ): Promise<Record<string, unknown>> {
+    const payload: Record<string, unknown> = {
+      stack_kind: stackKind.trim(),
+      client_id: this.getClientId(),
+    };
+    if (options?.forceRestart) payload.force_restart = true;
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/stack/select",
+      payload,
+      options?.signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, accepted: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Atomic navigation dispatch (`POST /api/mgmt/v1/nav/goto`, auto-switches to `NAV_LOCALIZE`). */
+  public async navGoto(
+    target: {
+      readonly x?: number;
+      readonly y?: number;
+      readonly yaw?: number;
+      readonly place_name?: string;
+      readonly label?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/nav/goto",
+      { ...target, client_id: this.getClientId() },
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, accepted: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Cancel active navigation goal (`POST /api/mgmt/v1/nav/cancel`). */
+  public async navCancel(
+    reason = "client_cancel",
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/nav/cancel",
+      { reason, client_id: this.getClientId() },
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, accepted: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
   }
 
   /** Switch robot runtime mode via human management plane (`POST /api/mgmt/v1/map/mode`). */
