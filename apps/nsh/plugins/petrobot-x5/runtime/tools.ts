@@ -180,7 +180,7 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
 } {
   const enabled = deps.getEnabledCapabilities?.() ?? DEFAULT_ENABLED_CAPABILITIES;
   const caps = deps.getCapabilities();
-  const hasHeadGimbal = Boolean(caps?.has_head_gimbal);
+  const hasHeadGimbal = Boolean(caps?.hardware_capabilities?.head_pitch ?? caps?.has_head_gimbal);
   const canStrafe = caps?.can_strafe !== false;
   const allowedExpressOps = hasHeadGimbal ? GIMBAL_EXPRESS_OPS : BASE_EXPRESS_OPS;
   const expressParams = buildExpressParams(hasHeadGimbal);

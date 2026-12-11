@@ -164,10 +164,12 @@ export function BodySpaceView(props: {
   // Tab 3 Advanced collapsed toggles
   const manualConnectOpen = signal(false);
   const devTransportOpen = signal(false);
+  const isConnectedX5 = computed(() => isX5Ws() && status().connected);
+  let mapEpoch = 0;
 
   effect(() => {
     const cfg = config();
-    if (cfg.x5Host && status().mode === "x5_ws" && status().connected) {
+    if (cfg.x5Host && isConnectedX5()) {
       x5HostDraft.set(cfg.x5Host);
       if (cfg.x5Port) x5PortDraft.set(String(cfg.x5Port));
     } else if (cfg.x5Host && !x5HostDraft().trim()) {
@@ -270,6 +272,7 @@ export function BodySpaceView(props: {
         if (res.data?.stack) {
           stackStatus.set(res.data.stack);
         }
+        mapEpoch += 1;
         mapSnapshot.set(null);
         showMgmtBanner(
           res.data?.starting
@@ -292,6 +295,7 @@ export function BodySpaceView(props: {
     try {
       const res = await props.store.x5Mgmt.resetMap();
       if (res.ok && res.data?.ok !== false) {
+        mapEpoch += 1;
         mapSnapshot.set(null);
         showMgmtBanner("地图已重置（保持当前视觉栈），重启完成后可开始建图");
         await refreshMapStatusAndPolicy();
@@ -449,10 +453,21 @@ export function BodySpaceView(props: {
     });
   };
 
+  const handleEmergencyStop = () => {
+    wheelResetToken.update((n) => n + 1);
+    wheelDraft.set(null);
+    tapToGoMode.set(false);
+    void props.store.stopBody(true);
+    if (isX5Ws() && status().connected) {
+      void props.store.x5Mgmt.triggerEstop();
+      void props.store.x5Mgmt.navCancel("hud_estop");
+    }
+  };
+
   // Lifecycle & VSLAM Map Snapshot 1.2 Hz Polling (strictly stops when inactive)
   const pageActive = computed(() => props.store.activeSpace() === "body");
   const cockpitMapActive = computed(
-    () => pageActive() && activeTab() === "cockpit" && isX5Ws() && status().connected,
+    () => pageActive() && activeTab() === "cockpit" && isConnectedX5(),
   );
 
   effect(() => {
@@ -460,16 +475,22 @@ export function BodySpaceView(props: {
     let disposed = false;
     let inFlight = false;
     let lastCrc = "";
+    let lastEpoch = mapEpoch;
 
     const pollOnce = async () => {
       if (disposed || inFlight) return;
       inFlight = true;
+      const reqEpoch = mapEpoch;
+      if (reqEpoch !== lastEpoch) {
+        lastEpoch = reqEpoch;
+        lastCrc = "";
+      }
       try {
         const res = await props.store.x5Mgmt.getMapSnapshot({
           sinceCrc: lastCrc || undefined,
           maxDim: 512,
         });
-        if (disposed) return;
+        if (disposed || reqEpoch !== mapEpoch) return;
         if (res.status === 304) return;
         if (res.ok && res.data) {
           const merged = mergeMapSnapshot(mapSnapshot(), res.data);
@@ -494,10 +515,13 @@ export function BodySpaceView(props: {
   });
 
   effect(() => {
-    if (pageActive() && activeTab() === "places_persons" && isX5Ws() && status().connected) {
+    const connected = isConnectedX5();
+    const active = pageActive();
+    const tab = activeTab();
+    if (!active || !connected) return;
+    if (tab === "places_persons") {
       void refreshPlacesAndPersons();
-    }
-    if (pageActive() && activeTab() === "capabilities" && isX5Ws() && status().connected) {
+    } else if (tab === "capabilities") {
       void refreshMapStatusAndPolicy();
     }
   });
@@ -1137,11 +1161,7 @@ export function BodySpaceView(props: {
                   testID="body-wheel-stop"
                   accessibilityLabel={t("wheelStop")}
                   disabled={!status().connected}
-                  onPress={() => {
-                    wheelResetToken.update((n) => n + 1);
-                    wheelDraft.set(null);
-                    void props.store.stopBody(true);
-                  }}
+                  onPress={handleEmergencyStop}
                   class="min-h-7 px-2 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
                 >
                   <Text class="text-primary-foreground text-[10px] font-bold">
@@ -1197,11 +1217,7 @@ export function BodySpaceView(props: {
                 testID="body-wheel-stop"
                 accessibilityLabel={t("wheelStop")}
                 disabled={!status().connected}
-                onPress={() => {
-                  wheelResetToken.update((n) => n + 1);
-                  wheelDraft.set(null);
-                  void props.store.stopBody(true);
-                }}
+                onPress={handleEmergencyStop}
                 class="min-h-8 px-2.5 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
               >
                 <Text class="text-primary-foreground text-[11px] font-bold">

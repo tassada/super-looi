@@ -134,14 +134,16 @@ export class WorkerRuntimeServer {
         const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(ip.trim());
         if (m?.[1] && !m[1].startsWith("127.")) subnets.add(m[1]);
       };
-      addSubnet(cleanHint);
+      if (cleanHint && cleanHint !== "192.168.43.100") addSubnet(cleanHint);
       if (devHost) addSubnet(devHost);
+      const hasExplicitLanHint = subnets.size > 0;
       addSubnet("192.168.2.37");
-      if (subnets.size <= 1) {
+      if (!hasExplicitLanHint) {
         for (const fallback of ["192.168.1", "192.168.0", "192.168.31"]) {
           subnets.add(fallback);
         }
       }
+      if (cleanHint === "192.168.43.100") addSubnet(cleanHint);
 
       const safeTimeout =
         typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? timeoutMs : 5000;
@@ -166,7 +168,10 @@ export class WorkerRuntimeServer {
               signal: controller.signal,
             },
           );
-          if (!res.ok) return;
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            return;
+          }
           const data = (await res.json()) as Record<string, unknown>;
           if (!data || typeof data !== "object") return;
           const key = `${host}:${targetPort}`;

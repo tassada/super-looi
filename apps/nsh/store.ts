@@ -769,6 +769,7 @@ export function createAppStore() {
     x5Token: "",
   });
   const bodyActiveTab = signal<"cockpit" | "places_persons" | "capabilities">("cockpit");
+  let cachedX5Mgmt: ReturnType<typeof createX5MgmtClient> | null = null;
   const bodyStatus = signal<BodyStatusSnapshot>({
     mode: "x5_ws",
     simulation: false,
@@ -1268,6 +1269,23 @@ export function createAppStore() {
         !b.powerStatus ||
         a.powerStatus.batteryPercent !== b.powerStatus.batteryPercent ||
         a.powerStatus.externalPower !== b.powerStatus.externalPower
+      ) {
+        return false;
+      }
+    }
+    if (a.hardwareCapabilities !== b.hardwareCapabilities) {
+      const ha = a.hardwareCapabilities;
+      const hb = b.hardwareCapabilities;
+      if (
+        !ha ||
+        !hb ||
+        ha.chassisDrive !== hb.chassisDrive ||
+        ha.inPlaceSpin !== hb.inPlaceSpin ||
+        ha.lateralStrafe !== hb.lateralStrafe ||
+        ha.headPitch !== hb.headPitch ||
+        ha.fillLight !== hb.fillLight ||
+        ha.mapBuilding !== hb.mapBuilding ||
+        ha.mapSnapshot !== hb.mapSnapshot
       ) {
         return false;
       }
@@ -3196,9 +3214,12 @@ export function createAppStore() {
       bodyActiveTab.set(tab);
     },
     get x5Mgmt() {
-      return createX5MgmtClient((method, path, payload) =>
-        this.requestX5Http(method, path, payload),
-      );
+      if (!cachedX5Mgmt) {
+        cachedX5Mgmt = createX5MgmtClient((method, path, payload) =>
+          this.requestX5Http(method, path, payload),
+        );
+      }
+      return cachedX5Mgmt;
     },
     async requestX5Http<T = Record<string, unknown>>(
       method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -3223,6 +3244,8 @@ export function createAppStore() {
         ...(token ? { "X-EBC-Token": token } : {}),
         ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
       };
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
       try {
         if (typeof globalThis.fetch !== "function") {
           return { ok: false, status: 0, data: null };
@@ -3230,9 +3253,11 @@ export function createAppStore() {
         const res = await globalThis.fetch(url, {
           method,
           headers,
+          ...(controller ? { signal: controller.signal } : {}),
           ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
         });
         if (res.status === 304) {
+          await res.body?.cancel().catch(() => {});
           return { ok: true, status: 304, data: null };
         }
         const text = await res.text();
@@ -3247,6 +3272,8 @@ export function createAppStore() {
         return { ok: res.ok, status: res.status, data };
       } catch {
         return { ok: false, status: 0, data: null };
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     },
     bodyConfiguration: () => bodyConfiguration(),

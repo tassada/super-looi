@@ -112,3 +112,29 @@ test("formatX5ErrorMessage prioritizes Robot message then reason_code", () => {
     "操作失败 (CONTROL_LEASE_HELD)",
   );
 });
+
+test("BodyRuntime.requestX5Http cancels response body on HTTP 304 to prevent net.rs slot leaks", async () => {
+  const { BodyRuntime } = await import("../runtime/body");
+  const origFetch = globalThis.fetch;
+  let cancelCalls = 0;
+  globalThis.fetch = (async () =>
+    ({
+      ok: false,
+      status: 304,
+      body: {
+        cancel: async () => {
+          cancelCalls += 1;
+        },
+      },
+      text: async () => "",
+    }) as unknown as Response) as typeof globalThis.fetch;
+  try {
+    const rt = new BodyRuntime({ initialConfig: { mode: "x5_ws", x5Host: "127.0.0.1", x5Port: 18095 } });
+    const res = await rt.requestX5Http("GET", "/api/mgmt/v1/map/snapshot");
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 304);
+    assert.equal(cancelCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

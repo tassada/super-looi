@@ -1653,6 +1653,8 @@ export class BodyRuntime {
       ...(token ? { "X-EBC-Token": token } : {}),
       ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
     };
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
     try {
       if (typeof globalThis.fetch !== "function") {
         return { ok: false, status: 0, data: null };
@@ -1660,9 +1662,11 @@ export class BodyRuntime {
       const res = await globalThis.fetch(url, {
         method,
         headers,
+        ...(controller ? { signal: controller.signal } : {}),
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       });
       if (res.status === 304) {
+        await res.body?.cancel().catch(() => {});
         return { ok: true, status: 304, data: null };
       }
       const text = await res.text();
@@ -1677,6 +1681,8 @@ export class BodyRuntime {
       return { ok: res.ok, status: res.status, data };
     } catch {
       return { ok: false, status: 0, data: null };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
