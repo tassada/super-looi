@@ -68,9 +68,11 @@ function BatteryIcon(props: { percent: number | null; externalPower: boolean }) 
 
 const QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
   { id: "COMPANION_INTERACT", label: "伴侣" },
-  { id: "AUTO_EXPLORE", label: "探索" },
+  { id: "LIFELONG_EXPLORE_EXHAUSTIVE", label: "全覆盖" },
+  { id: "LIFELONG_EXPLORE_REIMPL", label: "前沿" },
+  { id: "LIFELONG_EXPLORE", label: "原厂" },
   { id: "MANUAL_MAP", label: "手动" },
-  { id: "PATROL_NAV", label: "巡航" },
+  { id: "NAV_LOCALIZE", label: "巡航" },
   { id: "IDLE", label: "待机" },
 ];
 
@@ -457,6 +459,8 @@ export function BodySpaceView(props: {
     wheelDraft.set(null);
     headDraft.set(null);
     lightDraft.set(null);
+    markPlaceOpen.set(false);
+    resetConfirmOpen.set(false);
     void props.store.stopBody();
   };
 
@@ -607,7 +611,13 @@ export function BodySpaceView(props: {
   const currentMode = () => mapStatus()?.active_mode || "COMPANION_INTERACT";
   const isMappingMode = () => {
     const m = currentMode().toUpperCase();
-    return m === "AUTO_EXPLORE" || m === "MANUAL_MAP" || m.includes("EXPLORE");
+    return (
+      m === "MANUAL_MAP" ||
+      m === "LIFELONG_EXPLORE" ||
+      m === "LIFELONG_EXPLORE_REIMPL" ||
+      m === "LIFELONG_EXPLORE_EXHAUSTIVE" ||
+      m.includes("EXPLORE")
+    );
   };
   const isEmptyMap = () => {
     const snap = mapSnapshot();
@@ -706,11 +716,11 @@ export function BodySpaceView(props: {
               <Button
                 testID="body-start-auto-explore"
                 disabled={mgmtBusy()}
-                onPress={() => void switchRobotMode("AUTO_EXPLORE")}
+                onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
                 class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
               >
                 <Text class="text-primary-foreground text-[11px] font-semibold">
-                  {t("startAutoMapping")}
+                  全覆盖自动建图
                 </Text>
               </Button>
               <Button
@@ -721,6 +731,28 @@ export function BodySpaceView(props: {
               >
                 <Text class="text-stage-fg text-[11px] font-semibold">
                   {t("startManualMapping")}
+                </Text>
+              </Button>
+            </View>
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                testID="body-start-reimpl-explore"
+                disabled={mgmtBusy()}
+                onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
+                class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-stage-pill-muted text-[10px] font-medium">
+                  自研前沿探索
+                </Text>
+              </Button>
+              <Button
+                testID="body-start-vendor-explore"
+                disabled={mgmtBusy()}
+                onPress={() => void switchRobotMode("LIFELONG_EXPLORE")}
+                class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-stage-pill-muted text-[10px] font-medium">
+                  原厂自动探索
                 </Text>
               </Button>
             </View>
@@ -765,31 +797,58 @@ export function BodySpaceView(props: {
         </If>
       </View>
 
-      {/* 3. Bottom-Left Floating Translucent Map Toolbar */}
+      {/* 3. Bottom-Left Floating Translucent Map Toolbar (elevated zIndex so popups stay clickable & dismissible) */}
       <View
         class="absolute bottom-2.5 left-2.5 gap-2"
-        style={{ pointerEvents: "box-none" }}
+        style={{ zIndex: 20, pointerEvents: "box-none" }}
       >
         <If when={markPlaceOpen()}>
           <View
-            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 flex-row items-center gap-2"
-            style={{ width: 250, pointerEvents: "auto" }}
+            testID="body-mark-place-card"
+            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 gap-2"
+            style={{ width: 276, pointerEvents: "auto" }}
           >
-            <Input
-              testID="body-mark-place-input"
-              value={markPlaceName()}
-              onChange={(e) => markPlaceName.set(e.value)}
-              placeholder="输入地点名，如 客厅"
-              class="flex-1 h-9 rounded-lg border border-stage-pill-border bg-stage-bg px-2.5 text-stage-fg text-xs"
-            />
-            <Button
-              testID="body-mark-place-save"
-              disabled={mgmtBusy() || !markPlaceName().trim()}
-              onPress={() => void saveCurrentPosePlace(markPlaceName())}
-              class="h-9 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
-            >
-              <Text class="text-primary-foreground text-xs font-semibold">保存</Text>
-            </Button>
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-stage-fg text-xs font-semibold">{t("markCurrentPlace")}</Text>
+              <Button
+                testID="body-mark-place-close"
+                accessibilityLabel="关闭"
+                onPress={() => {
+                  markPlaceOpen.set(false);
+                  markPlaceName.set("");
+                }}
+                class="min-w-7 min-h-7 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-stage-fg text-xs font-semibold">×</Text>
+              </Button>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Input
+                testID="body-mark-place-input"
+                value={markPlaceName()}
+                onChange={(e) => markPlaceName.set(e.value)}
+                placeholder="输入地点名，如 客厅"
+                class="flex-1 h-9 rounded-lg border border-stage-pill-border bg-stage-bg px-2.5 text-stage-fg text-xs"
+              />
+              <Button
+                testID="body-mark-place-cancel"
+                onPress={() => {
+                  markPlaceOpen.set(false);
+                  markPlaceName.set("");
+                }}
+                class="h-9 px-2.5 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-stage-fg text-xs">取消</Text>
+              </Button>
+              <Button
+                testID="body-mark-place-save"
+                disabled={mgmtBusy() || !markPlaceName().trim()}
+                onPress={() => void saveCurrentPosePlace(markPlaceName())}
+                class="h-9 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-primary-foreground text-xs font-semibold">保存</Text>
+              </Button>
+            </View>
           </View>
         </If>
 
@@ -856,7 +915,10 @@ export function BodySpaceView(props: {
             <Button
               testID="body-map-mark-btn"
               disabled={!status().connected}
-              onPress={() => markPlaceOpen.update((v) => !v)}
+              onPress={() => {
+                resetConfirmOpen.set(false);
+                markPlaceOpen.update((v) => !v);
+              }}
               class="h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75 disabled:opacity-40"
             >
               <Text class="text-stage-fg text-[11px] font-medium">{t("markCurrentPlace")}</Text>
@@ -864,7 +926,10 @@ export function BodySpaceView(props: {
             <Button
               testID="body-map-reset-btn"
               disabled={!status().connected}
-              onPress={() => resetConfirmOpen.update((v) => !v)}
+              onPress={() => {
+                markPlaceOpen.set(false);
+                resetConfirmOpen.update((v) => !v);
+              }}
               class="h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75 disabled:opacity-40"
             >
               <Text class="text-destructive text-[11px] font-semibold">{t("resetMapLabel")}</Text>
@@ -876,7 +941,7 @@ export function BodySpaceView(props: {
       {/* 4. Right-Side Translucent Floating Glass Control Overlay (~40% wide, collapsible) */}
       <View
         class="absolute top-2.5 right-2.5 bottom-2.5 items-end justify-start"
-        style={{ pointerEvents: "box-none" }}
+        style={{ zIndex: 10, pointerEvents: "box-none" }}
       >
         <If
           when={hudExpanded()}

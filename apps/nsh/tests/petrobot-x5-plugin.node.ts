@@ -1633,13 +1633,13 @@ test("Sprint 2: X5 default speed gear is high (1.0 m/s), hardware capabilities b
 test("Sprint 2: DeepanoBot plugin handles set_map_mode, get_map_snapshot, and reset_map", async () => {
   const h = createHarness();
   await h.plugin.start();
-  await h.plugin.handleCommand({ type: "set_map_mode", mode: "AUTO_EXPLORE" });
+  await h.plugin.handleCommand({ type: "set_map_mode", mode: "LIFELONG_EXPLORE_EXHAUSTIVE" });
   assert.ok(
     h.httpCalls.some(
       (c) =>
         c.method === "POST" &&
         c.url.endsWith("/api/mgmt/v1/map/mode") &&
-        (c.body as any)?.mode === "AUTO_EXPLORE",
+        (c.body as any)?.mode === "LIFELONG_EXPLORE_EXHAUSTIVE",
     ),
   );
   await h.plugin.handleCommand({ type: "get_map_snapshot", maxDim: 512 });
