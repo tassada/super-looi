@@ -118,38 +118,42 @@ export class WorkerRuntimeServer {
       timeoutMs: number,
     ): Promise<string> => {
       const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 18095;
-      const candidates = new Set<string>();
       const cleanHint = (hintHost || "").trim();
-      if (cleanHint) candidates.add(cleanHint);
-      candidates.add("192.168.43.100");
-      candidates.add("192.168.2.37");
+      const devUrl = typeof process !== "undefined" ? process.env?.LOOI_PLUGIN_DEV_URL ?? "" : "";
+      const devMatch = /^https?:\/\/([^:/]+)/i.exec(devUrl);
+      const devHost = devMatch?.[1]?.trim() ?? "";
 
-      // Also probe /24 subnet derived from hintHost or plugin dev host (e.g. 192.168.2.x)
+      const priorityHosts = new Set<string>();
+      if (cleanHint) priorityHosts.add(cleanHint);
+      priorityHosts.add("192.168.2.37");
+      priorityHosts.add("192.168.43.100");
+      if (devHost) priorityHosts.add(devHost);
+
       const subnets = new Set<string>();
       const addSubnet = (ip: string) => {
         const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(ip.trim());
         if (m?.[1] && !m[1].startsWith("127.")) subnets.add(m[1]);
       };
       addSubnet(cleanHint);
-      const devUrl = typeof process !== "undefined" ? process.env?.LOOI_PLUGIN_DEV_URL ?? "" : "";
-      const devMatch = /^https?:\/\/([^:/]+)/i.exec(devUrl);
-      if (devMatch?.[1]) addSubnet(devMatch[1]);
-      for (const prefix of subnets) {
-        if (prefix === "192.168.43") continue;
-        for (let i = 1; i <= 254; i++) {
-          candidates.add(`${prefix}.${i}`);
+      if (devHost) addSubnet(devHost);
+      addSubnet("192.168.2.37");
+      if (subnets.size <= 1) {
+        for (const fallback of ["192.168.1", "192.168.0", "192.168.31"]) {
+          subnets.add(fallback);
         }
       }
 
-      const deadline = Date.now() + Math.max(1500, Math.min(7000, timeoutMs));
+      const deadline = Date.now() + Math.max(2000, Math.min(7500, timeoutMs));
       const found: Array<Record<string, unknown>> = [];
       const seen = new Set<string>();
-      const hosts = [...candidates];
-      const probeHost = async (host: string) => {
+      let scanned = 0;
+
+      const probeHost = async (host: string, maxReqMs: number) => {
         const remaining = deadline - Date.now();
         if (remaining < 120) return;
+        scanned += 1;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), Math.min(750, remaining));
+        const timer = setTimeout(() => controller.abort(), Math.min(maxReqMs, remaining));
         const started = Date.now();
         try {
           const res = await globalThis.fetch(
@@ -179,19 +183,35 @@ export class WorkerRuntimeServer {
         }
       };
 
-      const concurrency = 28;
-      let cursor = 0;
-      const workers = Array.from({ length: Math.min(concurrency, hosts.length) }, async () => {
-        while (cursor < hosts.length && Date.now() < deadline) {
-          const nextHost = hosts[cursor++];
-          if (nextHost) await probeHost(nextHost);
+      // Phase 1: Fast parallel direct probe of known/hint hosts (< 650ms)
+      await Promise.all([...priorityHosts].map((h) => probeHost(h, 650)));
+
+      // Phase 2: Subnet /24 sweep (skip if Phase 1 already found a robot to keep scan snappy)
+      if (found.length === 0 && Date.now() < deadline - 200) {
+        const sweepCandidates: string[] = [];
+        for (const prefix of subnets) {
+          for (let i = 1; i <= 254; i++) {
+            const ip = `${prefix}.${i}`;
+            if (!priorityHosts.has(ip)) sweepCandidates.push(ip);
+          }
         }
-      });
-      await Promise.all(workers);
+        const concurrency = 18;
+        let cursor = 0;
+        const workers = Array.from(
+          { length: Math.min(concurrency, sweepCandidates.length) },
+          async () => {
+            while (cursor < sweepCandidates.length && Date.now() < deadline && found.length === 0) {
+              const nextHost = sweepCandidates[cursor++];
+              if (nextHost) await probeHost(nextHost, 550);
+            }
+          },
+        );
+        await Promise.all(workers);
+      }
 
       return JSON.stringify({
         ok: true,
-        scanned: cursor,
+        scanned,
         subnets: [...subnets],
         robots: found,
       });

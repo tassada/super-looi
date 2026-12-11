@@ -1222,6 +1222,7 @@ export class BodyRuntime {
             this.scheduleAutoReconnect(false);
           }
         } else if (state === "ready") {
+          this.lastError = null;
           this.maybeTriggerDockGreeting();
         }
         this.notifyStatusListeners();
@@ -2001,6 +2002,7 @@ export class BodyRuntime {
           this.saveVault();
           this.autoReconnectAttempt = 0;
         } else if (this.config.mode === "x5_ws") {
+          this.lastError = null;
           const aligned = this.x5Transport?.getProtocolAlignment();
           this.connectedDeviceId = resolvedId || `x5-ws://${activeX5Host}:${activeX5Port}`;
           this.connectedDeviceName =

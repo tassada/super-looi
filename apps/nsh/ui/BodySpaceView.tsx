@@ -74,15 +74,28 @@ function BatteryIcon(props: { percent: number | null; externalPower: boolean }) 
   );
 }
 
-const FALLBACK_QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+const PRIMARY_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
   { id: "COMPANION_INTERACT", label: "伴侣" },
-  { id: "LIFELONG_EXPLORE_EXHAUSTIVE", label: "全覆盖" },
-  { id: "LIFELONG_EXPLORE_REIMPL", label: "前沿" },
-  { id: "LIFELONG_EXPLORE", label: "原厂" },
-  { id: "MANUAL_MAP", label: "手动" },
+  { id: "MAPPING", label: "建图" },
   { id: "NAV_LOCALIZE", label: "巡航" },
   { id: "IDLE", label: "待机" },
 ];
+
+const MODE_DISPLAY_NAMES: Record<string, string> = {
+  COMPANION_INTERACT: "伴侣互动",
+  LIFELONG_EXPLORE_EXHAUSTIVE: "自动建图（全覆盖）",
+  LIFELONG_EXPLORE_REIMPL: "自动建图（前沿）",
+  LIFELONG_EXPLORE: "自动建图（原厂）",
+  MANUAL_MAP: "手动遥控建图",
+  NAV_LOCALIZE: "巡航导航",
+  IDLE: "待机锁轮",
+  OFFLINE: "未启动",
+};
+
+function formatModeLabel(mode: string): string {
+  const key = mode.trim().toUpperCase();
+  return MODE_DISPLAY_NAMES[key] ?? mode;
+}
 
 const FALLBACK_STACK_CATALOG: ReadonlyArray<EbcStackCatalogItem> = [
   { id: "FAST_1MS", label: "1m/s 高速建图栈", short_label: "1m/s 高速", cruise_speed_mps: 1.0, camera_hz: 10.0, is_default: true },
@@ -138,6 +151,8 @@ export function BodySpaceView(props: {
   const resetConfirmOpen = signal(false);
   const markPlaceOpen = signal(false);
   const markPlaceName = signal("");
+  const mappingPickerOpen = signal(false);
+  const advancedMappingOpen = signal(false);
   let lastJoystickBlockedHintAt = 0;
 
   // Tab 2 Places & Persons states
@@ -232,7 +247,11 @@ export function BodySpaceView(props: {
     try {
       const res = await props.store.x5Mgmt.setMapMode(mode);
       if (res.ok && res.data?.ok !== false) {
-        showMgmtBanner(`已切换至 ${res.data?.active_mode || mode}`);
+        const nextMode = String(res.data?.active_mode || mode);
+        showMgmtBanner(`已切换至 ${formatModeLabel(nextMode)}`);
+        if (!nextMode.toUpperCase().includes("MAP") && !nextMode.toUpperCase().includes("EXPLORE")) {
+          mappingPickerOpen.set(false);
+        }
         await refreshMapStatusAndPolicy();
       } else {
         showMgmtBanner(formatX5ErrorMessage(res, "模式切换失败"));
@@ -665,15 +684,12 @@ export function BodySpaceView(props: {
     return "w-2 h-2 rounded-full bg-muted-foreground";
   };
 
-  const quickModes = () => {
-    const catalog = robotCaps()?.mode_catalog;
-    if (Array.isArray(catalog) && catalog.length > 0) {
-      return catalog.map((m) => ({
-        id: m.id,
-        label: m.short_label || m.label,
-      }));
-    }
-    return FALLBACK_QUICK_MODES;
+  const currentModeLabel = () => {
+    const cur = currentMode();
+    const entry = robotCaps()?.mode_catalog?.find(
+      (m) => m.id.toUpperCase() === cur.toUpperCase(),
+    );
+    return entry?.label || formatModeLabel(cur);
   };
 
   const availableStacks = (): readonly EbcStackCatalogItem[] => {
@@ -921,7 +937,7 @@ export function BodySpaceView(props: {
                 </View>
               </If>
               <Text class="text-stage-pill-muted text-[11px]" style={{ numberOfLines: 1 }}>
-                {`${statusLabel()} · ${currentMode()}`}
+                {`${statusLabel()} · ${currentModeLabel()}`}
               </Text>
               <If when={isX5Ws() && status().connected}>
                 <Text
@@ -934,15 +950,14 @@ export function BodySpaceView(props: {
             </View>
           </View>
 
-          {/* Empty-Map Onboarding Banner */}
+          {/* Empty-Map Onboarding Banner (compact 2-level hierarchy) */}
           <If when={isX5Ws() && status().connected && isEmptyMap() && !isMappingMode()}>
             <View
               testID="body-empty-map-banner"
-              class="rounded-2xl bg-glass-bg border border-stage-pill-border p-3 gap-2"
+              class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 gap-2"
               style={{ pointerEvents: "auto" }}
             >
               <Text class="text-stage-fg text-xs font-semibold">{t("emptyMapTitle")}</Text>
-              <Text class="text-stage-pill-muted text-[11px]">{t("emptyMapHint")}</Text>
               <View class="flex-row items-center gap-2">
                 <Button
                   testID="body-start-auto-explore"
@@ -951,7 +966,7 @@ export function BodySpaceView(props: {
                   class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
                 >
                   <Text class="text-primary-foreground text-[11px] font-semibold">
-                    全覆盖自动建图
+                    自动探索建图
                   </Text>
                 </Button>
                 <Button
@@ -962,28 +977,6 @@ export function BodySpaceView(props: {
                 >
                   <Text class="text-stage-fg text-[11px] font-semibold">
                     {t("startManualMapping")}
-                  </Text>
-                </Button>
-              </View>
-              <View class="flex-row items-center gap-1.5">
-                <Button
-                  testID="body-start-reimpl-explore"
-                  disabled={mgmtBusy()}
-                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
-                  class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-                >
-                  <Text class="text-stage-pill-muted text-[10px] font-medium">
-                    自研前沿探索
-                  </Text>
-                </Button>
-                <Button
-                  testID="body-start-vendor-explore"
-                  disabled={mgmtBusy()}
-                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE")}
-                  class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-                >
-                  <Text class="text-stage-pill-muted text-[10px] font-medium">
-                    原厂自动探索
                   </Text>
                 </Button>
               </View>
@@ -998,7 +991,7 @@ export function BodySpaceView(props: {
               style={{ pointerEvents: "auto" }}
             >
               <Text class="text-stage-fg text-[11px] font-semibold flex-1">
-                {`正在建图 (${currentMode()})`}
+                {`正在建图 · ${currentModeLabel()}`}
               </Text>
               <Button
                 testID="body-stop-mapping-btn"
@@ -1044,83 +1037,6 @@ export function BodySpaceView(props: {
           class="absolute bottom-2.5 left-2.5 gap-2"
           style={{ zIndex: 20, pointerEvents: "box-none" }}
         >
-        <If when={markPlaceOpen()}>
-          <View
-            testID="body-mark-place-card"
-            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 gap-2"
-            style={{ width: 276, pointerEvents: "auto" }}
-          >
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-stage-fg text-xs font-semibold">{t("markCurrentPlace")}</Text>
-              <Button
-                testID="body-mark-place-close"
-                accessibilityLabel="关闭"
-                onPress={() => {
-                  markPlaceOpen.set(false);
-                  markPlaceName.set("");
-                }}
-                class="min-w-7 min-h-7 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
-              >
-                <Text class="text-stage-fg text-xs font-semibold">×</Text>
-              </Button>
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Input
-                testID="body-mark-place-input"
-                value={markPlaceName()}
-                onChange={(e) => markPlaceName.set(e.value)}
-                placeholder="输入地点名，如 客厅"
-                class="flex-1 h-9 rounded-lg border border-stage-pill-border bg-stage-bg px-2.5 text-stage-fg text-xs"
-              />
-              <Button
-                testID="body-mark-place-cancel"
-                onPress={() => {
-                  markPlaceOpen.set(false);
-                  markPlaceName.set("");
-                }}
-                class="h-9 px-2.5 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
-              >
-                <Text class="text-stage-fg text-xs">取消</Text>
-              </Button>
-              <Button
-                testID="body-mark-place-save"
-                disabled={mgmtBusy() || !markPlaceName().trim()}
-                onPress={() => void saveCurrentPosePlace(markPlaceName())}
-                class="h-9 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
-              >
-                <Text class="text-primary-foreground text-xs font-semibold">保存</Text>
-              </Button>
-            </View>
-          </View>
-        </If>
-
-        <If when={resetConfirmOpen()}>
-          <View
-            testID="body-reset-map-confirm"
-            class="rounded-2xl bg-glass-bg border border-destructive p-3 gap-2"
-            style={{ width: 268, pointerEvents: "auto" }}
-          >
-            <Text class="text-stage-fg text-xs font-semibold">{t("resetMapConfirmTitle")}</Text>
-            <Text class="text-stage-pill-muted text-[11px]">{t("resetMapConfirmDesc")}</Text>
-            <View class="flex-row items-center gap-2">
-              <Button
-                onPress={() => resetConfirmOpen.set(false)}
-                class="flex-1 h-8 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center"
-              >
-                <Text class="text-stage-fg text-xs">取消</Text>
-              </Button>
-              <Button
-                testID="body-reset-map-confirm-btn"
-                disabled={mgmtBusy()}
-                onPress={() => void confirmResetMap()}
-                class="flex-1 h-8 rounded-lg bg-destructive items-center justify-center"
-              >
-                <Text class="text-destructive-foreground text-xs font-semibold">确认重置</Text>
-              </Button>
-            </View>
-          </View>
-        </If>
-
         <If when={isX5Ws()}>
           <View
             class="flex-row items-center gap-1.5 rounded-full bg-glass-bg border border-stage-pill-border p-1"
@@ -1301,37 +1217,164 @@ export function BodySpaceView(props: {
               </Button>
             </View>
 
-            {/* Quick Mode Pills (X5 only, driven by Robot capabilities.mode_catalog) */}
+            {/* 1st-Level Primary Modes (4 peer everyday modes: 伴侣 / 建图 / 巡航 / 待机) */}
             <If when={isX5Ws()}>
-              <View class="flex-row flex-wrap items-center gap-1">
-                <Each of={quickModes()} key={(m) => m.id}>
-                  {(m) => {
-                    const active = () => currentMode().toUpperCase() === m().id;
-                    return (
+              <View class="gap-1.5">
+                <View class="flex-row items-center gap-1">
+                  <Each of={PRIMARY_MODES} key={(m) => m.id}>
+                    {(m) => {
+                      const active = () =>
+                        m().id === "MAPPING"
+                          ? isMappingMode() || mappingPickerOpen()
+                          : currentMode().toUpperCase() === m().id;
+                      const label = () =>
+                        m().id === "MAPPING" && isMappingMode() ? "建图中" : m().label;
+                      return (
+                        <Button
+                          testID={`body-quick-mode-${m().id}`}
+                          selected={active()}
+                          disabled={!status().connected || mgmtBusy()}
+                          onPress={() => {
+                            if (m().id === "MAPPING") {
+                              mappingPickerOpen.update((v) => !v);
+                            } else {
+                              mappingPickerOpen.set(false);
+                              void switchRobotMode(m().id);
+                            }
+                          }}
+                          class={
+                            active()
+                              ? "flex-1 h-8 px-2 rounded-full bg-primary items-center justify-center active:opacity-75"
+                              : "flex-1 h-8 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                          }
+                        >
+                          <Text
+                            class={
+                              active()
+                                ? "text-primary-foreground text-[11px] font-semibold"
+                                : "text-stage-fg text-[11px] font-medium"
+                            }
+                          >
+                            {label()}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+
+                {/* 2nd-Level Mapping Strategy Panel (shown only when user opens 建图 or is mapping) */}
+                <If when={mappingPickerOpen() || isMappingMode()}>
+                  <View
+                    testID="body-mapping-strategy-panel"
+                    class="rounded-xl bg-stage-tile border border-stage-pill-border p-2 gap-1.5"
+                  >
+                    <View class="flex-row items-center justify-between gap-1.5">
+                      <Text class="text-stage-pill-muted text-[10px] font-medium">
+                        {isMappingMode() ? `当前：${currentModeLabel()}` : "选择建图方式"}
+                      </Text>
                       <Button
-                        testID={`body-quick-mode-${m().id}`}
-                        selected={active()}
+                        testID="body-mapping-advanced-toggle"
+                        onPress={() => advancedMappingOpen.update((v) => !v)}
+                        class="px-1.5 py-0.5 rounded-full active:opacity-75"
+                      >
+                        <Text class="text-stage-pill-muted text-[10px]">
+                          {advancedMappingOpen() ? "收起算法 ▲" : "更多算法 ▾"}
+                        </Text>
+                      </Button>
+                    </View>
+                    <View class="flex-row items-center gap-1.5">
+                      <Button
+                        testID="body-quick-mode-LIFELONG_EXPLORE_EXHAUSTIVE"
+                        selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE_EXHAUSTIVE"}
                         disabled={!status().connected || mgmtBusy()}
-                        onPress={() => void switchRobotMode(m().id)}
+                        onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
                         class={
-                          active()
-                            ? "h-7 px-2 rounded-full bg-primary items-center justify-center active:opacity-75"
-                            : "h-7 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                          currentMode().toUpperCase() === "LIFELONG_EXPLORE_EXHAUSTIVE"
+                            ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                            : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
                         }
                       >
                         <Text
                           class={
-                            active()
-                              ? "text-primary-foreground text-[11px] font-semibold"
-                              : "text-stage-fg text-[11px] font-medium"
+                            currentMode().toUpperCase() === "LIFELONG_EXPLORE_EXHAUSTIVE"
+                              ? "text-primary-foreground text-[10px] font-semibold"
+                              : "text-stage-fg text-[10px] font-medium"
                           }
                         >
-                          {m().label}
+                          自动建图
                         </Text>
                       </Button>
-                    );
-                  }}
-                </Each>
+                      <Button
+                        testID="body-quick-mode-MANUAL_MAP"
+                        selected={currentMode().toUpperCase() === "MANUAL_MAP"}
+                        disabled={!status().connected || mgmtBusy()}
+                        onPress={() => void switchRobotMode("MANUAL_MAP")}
+                        class={
+                          currentMode().toUpperCase() === "MANUAL_MAP"
+                            ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                            : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                        }
+                      >
+                        <Text
+                          class={
+                            currentMode().toUpperCase() === "MANUAL_MAP"
+                              ? "text-primary-foreground text-[10px] font-semibold"
+                              : "text-stage-fg text-[10px] font-medium"
+                          }
+                        >
+                          手动建图
+                        </Text>
+                      </Button>
+                    </View>
+                    <If when={advancedMappingOpen()}>
+                      <View class="flex-row items-center gap-1.5">
+                        <Button
+                          testID="body-quick-mode-LIFELONG_EXPLORE_REIMPL"
+                          selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"}
+                          disabled={!status().connected || mgmtBusy()}
+                          onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
+                          class={
+                            currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
+                              ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                              : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                          }
+                        >
+                          <Text
+                            class={
+                              currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
+                                ? "text-primary-foreground text-[10px] font-semibold"
+                                : "text-stage-pill-muted text-[10px] font-medium"
+                            }
+                          >
+                            自研前沿算法
+                          </Text>
+                        </Button>
+                        <Button
+                          testID="body-quick-mode-LIFELONG_EXPLORE"
+                          selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE"}
+                          disabled={!status().connected || mgmtBusy()}
+                          onPress={() => void switchRobotMode("LIFELONG_EXPLORE")}
+                          class={
+                            currentMode().toUpperCase() === "LIFELONG_EXPLORE"
+                              ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                              : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                          }
+                        >
+                          <Text
+                            class={
+                              currentMode().toUpperCase() === "LIFELONG_EXPLORE"
+                                ? "text-primary-foreground text-[10px] font-semibold"
+                                : "text-stage-pill-muted text-[10px] font-medium"
+                            }
+                          >
+                            原厂探索算法
+                          </Text>
+                        </Button>
+                      </View>
+                    </If>
+                  </View>
+                </If>
               </View>
             </If>
 
@@ -1512,6 +1555,101 @@ export function BodySpaceView(props: {
         </If>
         </If>
       </View>
+
+      {/* 5. Top-Layer Centered Modals (zIndex: 60 — NEVER obscured by top-left/bottom-left overlays) */}
+      <If when={markPlaceOpen() || resetConfirmOpen()}>
+        <View
+          testID="body-map-modal-backdrop"
+          class="absolute inset-0 items-center justify-center px-4 bg-overlay-scrim"
+          style={{ zIndex: 60, pointerEvents: "auto" }}
+        >
+          <If when={markPlaceOpen()}>
+            <View
+              testID="body-mark-place-card"
+              class="rounded-2xl bg-card border border-border p-3.5 gap-3"
+              style={{ width: 300, maxWidth: "100%" }}
+            >
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-foreground text-sm font-semibold">{t("markCurrentPlace")}</Text>
+                <Button
+                  testID="body-mark-place-close"
+                  accessibilityLabel="关闭"
+                  onPress={() => {
+                    markPlaceOpen.set(false);
+                    markPlaceName.set("");
+                  }}
+                  class="min-w-7 min-h-7 px-2 rounded-full bg-muted border border-border items-center justify-center active:opacity-75"
+                >
+                  <Text class="text-foreground text-xs font-semibold">×</Text>
+                </Button>
+              </View>
+              <Input
+                testID="body-mark-place-input"
+                value={markPlaceName()}
+                onChange={(e) => markPlaceName.set(e.value)}
+                placeholder="输入地点名，如 客厅"
+                class="h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+              />
+              <View class="flex-row items-center gap-2">
+                <Button
+                  testID="body-mark-place-cancel"
+                  onPress={() => {
+                    markPlaceOpen.set(false);
+                    markPlaceName.set("");
+                  }}
+                  class="flex-1 h-9 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75"
+                >
+                  <Text class="text-foreground text-xs font-medium">取消</Text>
+                </Button>
+                <Button
+                  testID="body-mark-place-save"
+                  disabled={mgmtBusy() || !markPlaceName().trim()}
+                  onPress={() => void saveCurrentPosePlace(markPlaceName())}
+                  class="flex-1 h-9 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-primary-foreground text-xs font-semibold">保存</Text>
+                </Button>
+              </View>
+            </View>
+          </If>
+
+          <If when={resetConfirmOpen()}>
+            <View
+              testID="body-reset-map-confirm"
+              class="rounded-2xl bg-card border border-destructive p-3.5 gap-3"
+              style={{ width: 300, maxWidth: "100%" }}
+            >
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-foreground text-sm font-semibold">{t("resetMapConfirmTitle")}</Text>
+                <Button
+                  accessibilityLabel="关闭"
+                  onPress={() => resetConfirmOpen.set(false)}
+                  class="min-w-7 min-h-7 px-2 rounded-full bg-muted border border-border items-center justify-center active:opacity-75"
+                >
+                  <Text class="text-foreground text-xs font-semibold">×</Text>
+                </Button>
+              </View>
+              <Text class="text-muted-foreground text-xs">{t("resetMapConfirmDesc")}</Text>
+              <View class="flex-row items-center gap-2">
+                <Button
+                  onPress={() => resetConfirmOpen.set(false)}
+                  class="flex-1 h-9 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75"
+                >
+                  <Text class="text-foreground text-xs font-medium">取消</Text>
+                </Button>
+                <Button
+                  testID="body-reset-map-confirm-btn"
+                  disabled={mgmtBusy()}
+                  onPress={() => void confirmResetMap()}
+                  class="flex-1 h-9 rounded-xl bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-destructive-foreground text-xs font-semibold">确认重置</Text>
+                </Button>
+              </View>
+            </View>
+          </If>
+        </View>
+      </If>
     </View>
   );
 
@@ -1702,7 +1840,7 @@ export function BodySpaceView(props: {
           </View>
         </View>
 
-        <If when={status().error !== null}>
+        <If when={status().error !== null && !status().connected}>
           <View class="rounded-xl border border-destructive bg-muted px-3 py-2">
             <Text class="text-destructive text-xs font-medium">{status().error ?? ""}</Text>
           </View>
