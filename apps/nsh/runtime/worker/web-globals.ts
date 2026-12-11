@@ -446,11 +446,138 @@ export async function connectWorkerWebSocket(
   };
 }
 
+class WorkerWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSING = 2;
+  readonly CLOSED = 3;
+
+  readyState = 0;
+  readonly url: string;
+  private conn: PluginWebSocketConnection | null = null;
+  private closedLocally = false;
+  private writeChain: Promise<void> = Promise.resolve();
+  private readonly listeners = new Map<
+    string,
+    Set<{ fn: (event: any) => void; once: boolean }>
+  >();
+
+  constructor(url: string, protocolsOrOptions?: string | string[] | { headers?: Record<string, string> }) {
+    this.url = url;
+    const opts =
+      protocolsOrOptions && typeof protocolsOrOptions === "object" && !Array.isArray(protocolsOrOptions)
+        ? { headers: protocolsOrOptions.headers }
+        : Array.isArray(protocolsOrOptions)
+          ? { protocols: protocolsOrOptions }
+          : typeof protocolsOrOptions === "string"
+            ? { protocols: [protocolsOrOptions] }
+            : undefined;
+
+    void connectWorkerWebSocket(url, opts)
+      .then((conn) => {
+        if (this.closedLocally) {
+          void conn.close().catch(() => {});
+          return;
+        }
+        this.conn = conn;
+        this.readyState = 1;
+        this.emit("open", {});
+        void this.pumpReadLoop(conn);
+      })
+      .catch((error) => {
+        this.readyState = 3;
+        this.emit("error", { message: error instanceof Error ? error.message : String(error) });
+        this.emit("close", { code: 1006, reason: error instanceof Error ? error.message : String(error) });
+      });
+  }
+
+  private async pumpReadLoop(conn: PluginWebSocketConnection): Promise<void> {
+    try {
+      while (!this.closedLocally && this.readyState === 1) {
+        const msg = await conn.read();
+        if (msg === null) break;
+        const data = typeof msg === "string" ? msg : new TextDecoder().decode(msg);
+        this.emit("message", { data });
+      }
+    } catch (error) {
+      if (!this.closedLocally) {
+        this.emit("error", { message: error instanceof Error ? error.message : String(error) });
+      }
+    } finally {
+      if (this.readyState !== 3) {
+        this.readyState = 3;
+        this.emit("close", {
+          code: conn.closeCode ?? 1000,
+          reason: conn.closeReason ?? "",
+        });
+      }
+    }
+  }
+
+  send(data: string | Uint8Array): void {
+    if (this.readyState !== 1 || !this.conn) return;
+    const conn = this.conn;
+    this.writeChain = this.writeChain
+      .then(() => conn.write(data))
+      .catch(() => {});
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.closedLocally) return;
+    this.closedLocally = true;
+    const wasClosed = this.readyState === 3;
+    this.readyState = 3;
+    if (this.conn) {
+      void this.conn.close().catch(() => {});
+      this.conn = null;
+    }
+    if (!wasClosed) {
+      this.emit("close", { code, reason });
+    }
+  }
+
+  addEventListener(type: string, fn: (event: any) => void, options?: { once?: boolean }): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add({ fn, once: Boolean(options?.once) });
+  }
+
+  removeEventListener(type: string, fn: (event: any) => void): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const entry of set) {
+      if (entry.fn === fn) set.delete(entry);
+    }
+  }
+
+  private emit(type: string, event: any): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const entry of [...set]) {
+      if (entry.once) set.delete(entry);
+      try {
+        entry.fn(event);
+      } catch {
+        // isolate listener exceptions
+      }
+    }
+  }
+}
+
 export function installWorkerWebGlobals(): void {
   const g = globalThis as any;
   g.Headers = WorkerHeaders;
   g.Response = WorkerResponse;
   g.Request = WorkerRequest;
   g.fetch = workerFetch;
+  g.WebSocket ??= WorkerWebSocket;
   g.FormData ??= class FormData {};
 }

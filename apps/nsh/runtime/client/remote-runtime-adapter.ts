@@ -566,6 +566,11 @@ export function createRemoteRuntimeBridge(
         return res.status;
       },
       scan: (action: any) => client.call("body.scan", { action }),
+      x5Http: (
+        method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+        path: string,
+        payload?: Record<string, unknown>,
+      ) => client.call<{ ok: boolean; status: number; data: any }>("body.x5Http", { method, path, payload }),
       connect: async (deviceId: string | undefined, action: any) => {
         const status = await client.call("body.connect", { deviceId, action });
         state.bodyStatus = status;

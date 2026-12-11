@@ -368,6 +368,8 @@ export async function dispatchWorkerRpc(
     }
     case "body.scan":
       return await runtime.body.scan(action());
+    case "body.x5Http":
+      return await runtime.body.requestX5Http(params.method, params.path, params.payload);
     case "body.connect": {
       const status = await runtime.body.connect(params.deviceId);
       server.pushBodySnapshot();

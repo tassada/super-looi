@@ -3199,6 +3199,13 @@ export function createAppStore() {
       path: string,
       payload?: Record<string, unknown>,
     ): Promise<{ ok: boolean; status: number; data: T | null }> {
+      if (runtime && typeof (runtime.body as any)?.x5Http === "function") {
+        try {
+          return await (runtime.body as any).x5Http(method, path, payload);
+        } catch {
+          return { ok: false, status: 0, data: null };
+        }
+      }
       const cfg = bodyConfiguration();
       const host = (cfg.x5Host || "192.168.43.100").trim();
       const port = cfg.x5Port && cfg.x5Port > 0 ? cfg.x5Port : 18095;
@@ -3211,7 +3218,10 @@ export function createAppStore() {
         ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
       };
       try {
-        const res = await fetch(url, {
+        if (typeof globalThis.fetch !== "function") {
+          return { ok: false, status: 0, data: null };
+        }
+        const res = await globalThis.fetch(url, {
           method,
           headers,
           ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),

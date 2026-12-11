@@ -1635,6 +1635,48 @@ export class BodyRuntime {
     return { ...this.config };
   }
 
+  public async requestX5Http<T = Record<string, unknown>>(
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+    path: string,
+    payload?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: number; data: T | null }> {
+    const host = (this.config.x5Host || X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST;
+    const port = this.resolveX5Port();
+    const token = (this.config.x5Token || "").trim();
+    const url = `http://${host}:${port}${path.startsWith("/") ? path : `/${path}`}`;
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "X-Client-Id": "super-looi-deepanobot",
+      ...(token ? { "X-EBC-Token": token } : {}),
+      ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
+    };
+    try {
+      if (typeof globalThis.fetch !== "function") {
+        return { ok: false, status: 0, data: null };
+      }
+      const res = await globalThis.fetch(url, {
+        method,
+        headers,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      });
+      if (res.status === 304) {
+        return { ok: true, status: 304, data: null };
+      }
+      const text = await res.text();
+      let data: T | null = null;
+      if (text.trim()) {
+        try {
+          data = JSON.parse(text) as T;
+        } catch {
+          data = null;
+        }
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      return { ok: false, status: 0, data: null };
+    }
+  }
+
   public hardwareCapabilities(): BodyHardwareCapabilities {
     const rawCaps =
       this.x5Capabilities ?? this.x5Transport?.getCalibrationInfo().capabilities ?? null;

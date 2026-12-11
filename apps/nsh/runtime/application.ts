@@ -18,6 +18,7 @@ import {
   SUPER_LOOI_CUSTOM_PROMPT,
 } from "./agent/prompt-context.js";
 import { BodyRuntime } from "./body.js";
+import type { X5WebSocketEventLike, X5WebSocketFactory, X5WebSocketLike } from "../../../packages/looi-driver/src/index.js";
 import { LooiBodyAdapter } from "./wake-orientation/base-controller.js";
 import { WakeOrientationCoordinator } from "./wake-orientation/coordinator.js";
 import { HomeController } from "./home-controller.js";
@@ -66,6 +67,114 @@ function formatScheduleWhen(iso: string): string {
 }
 
 /** Composition root for the mobile runtime; owns shared resources and domain sub-facades. */
+export function createX5WebSocketFactory(
+  connect: PluginWebSocketConnector,
+): X5WebSocketFactory {
+  return (url, options): X5WebSocketLike => {
+    let readyState = 0;
+    let closedLocally = false;
+    let conn: Awaited<ReturnType<PluginWebSocketConnector>> | null = null;
+    let writeChain: Promise<void> = Promise.resolve();
+    const listeners = new Map<
+      string,
+      Set<{ fn: (event: X5WebSocketEventLike) => void; once: boolean }>
+    >();
+
+    const emit = (type: string, event: X5WebSocketEventLike) => {
+      const set = listeners.get(type);
+      if (!set) return;
+      for (const entry of [...set]) {
+        if (entry.once) set.delete(entry);
+        try {
+          entry.fn(event);
+        } catch {
+          // isolate listener errors
+        }
+      }
+    };
+
+    const pump = async (active: Awaited<ReturnType<PluginWebSocketConnector>>) => {
+      try {
+        while (!closedLocally && readyState === 1) {
+          const msg = await active.read();
+          if (msg === null) break;
+          const data = typeof msg === "string" ? msg : new TextDecoder().decode(msg);
+          emit("message", { data });
+        }
+      } catch (error) {
+        if (!closedLocally) {
+          emit("error", { reason: error instanceof Error ? error.message : String(error) });
+        }
+      } finally {
+        if (readyState !== 3) {
+          readyState = 3;
+          emit("close", {
+            code: active.closeCode ?? 1000,
+            reason: active.closeReason ?? "",
+          });
+        }
+      }
+    };
+
+    void connect(url, { headers: options?.headers })
+      .then((opened) => {
+        if (closedLocally) {
+          void opened.close().catch(() => {});
+          return;
+        }
+        conn = opened;
+        readyState = 1;
+        emit("open", {});
+        void pump(opened);
+      })
+      .catch((error) => {
+        readyState = 3;
+        const reason = error instanceof Error ? error.message : String(error);
+        emit("error", { reason });
+        emit("close", { code: 1006, reason });
+      });
+
+    return {
+      get readyState() {
+        return readyState;
+      },
+      send(data: string) {
+        if (readyState !== 1 || !conn) return;
+        const active = conn;
+        writeChain = writeChain.then(() => active.write(data)).catch(() => {});
+      },
+      close(code = 1000, reason = "") {
+        if (closedLocally) return;
+        closedLocally = true;
+        const alreadyClosed = readyState === 3;
+        readyState = 3;
+        if (conn) {
+          void conn.close().catch(() => {});
+          conn = null;
+        }
+        if (!alreadyClosed) {
+          emit("close", { code, reason });
+        }
+      },
+      addEventListener(type, listener, opts) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add({ fn: listener, once: Boolean(opts?.once) });
+      },
+      removeEventListener(type, listener) {
+        const set = listeners.get(type);
+        if (!set) return;
+        for (const entry of set) {
+          if (entry.fn === listener) set.delete(entry);
+        }
+      },
+    };
+  };
+}
+
 export class MobileRuntime {
   private readonly database = new DatabaseSync("/home/looi.sqlite");
   private readonly storage = new SqliteRuntimeStore(this.database);
@@ -129,6 +238,9 @@ export class MobileRuntime {
       this.body = new BodyRuntime({
         vault,
         discoverX5Robots: options?.discoverX5Robots,
+        x5WebSocketFactory: options?.connect
+          ? createX5WebSocketFactory(options.connect)
+          : undefined,
         assertUiAction: (action) => {
           if (!action) {
             this.assertOpen();

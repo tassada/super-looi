@@ -48,6 +48,7 @@ import {
 import { buildControlLooiBodySchema, createControlLooiBody } from "../runtime/voice/tools/control-looi-body.js";
 import { buildVoiceAmbientContext } from "../runtime/voice/context-brief.js";
 import { voiceInstructions } from "../runtime/voice/prompts.js";
+import { createX5WebSocketFactory } from "../runtime/application.js";
 
 class MockPluginWs implements PluginWebSocketConnection {
   public readonly sent: string[] = [];
@@ -1657,4 +1658,42 @@ test("Sprint 2: DeepanoBot plugin handles set_map_mode, get_map_snapshot, and re
     ),
   );
   await h.plugin.stop();
+});
+
+test("iOS QuickJS fix: createX5WebSocketFactory connects BodyRuntime x5_ws without globalThis.WebSocket", async () => {
+  const mockWs = new MockPluginWs();
+  const factory = createX5WebSocketFactory(async () => mockWs);
+  const slots = new Map<string, string>();
+  const vault: Vault = {
+    get: (k) => slots.get(k) ?? "",
+    set: (k, v) => {
+      slots.set(k, v);
+    },
+    remove: (k) => {
+      slots.delete(k);
+    },
+  };
+  const body = new BodyRuntime({ vault, x5WebSocketFactory: factory });
+  await body.configure({ mode: "x5_ws", x5Host: "192.168.2.37", x5Port: 18095 });
+  const snap = await body.connect({
+    deviceId: "x5-ws://192.168.2.37:18095",
+    deviceName: "PetRobot X5 (192.168.2.37)",
+  });
+  assert.equal(snap.connected, true);
+  assert.equal(snap.error, null);
+  mockWs.pushJson({
+    type: "hello",
+    protocol: "ebc/1",
+    protocol_version: 1,
+    display_name: "PetRobot X5-1",
+    capabilities: {
+      has_head_gimbal: false,
+      has_fill_light: false,
+      hardware_capabilities: { head_pitch: false, fill_light: false, map_building: true },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(body.status().hardwareCapabilities.headPitch, false);
+  assert.equal(body.status().hardwareCapabilities.fillLight, false);
+  body.close();
 });
