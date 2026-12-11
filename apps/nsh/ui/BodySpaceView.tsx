@@ -112,6 +112,7 @@ export function BodySpaceView(props: {
 
   // Tab 1 Cockpit HUD & Map states
   const hudExpanded = signal(true);
+  const mapOverlaysHidden = signal(false);
   const tapToGoMode = signal(false);
   const mapZoom = signal(1);
   const mapSnapshot = signal<EbcMapSnapshotResponse | null>(null);
@@ -638,6 +639,15 @@ export function BodySpaceView(props: {
   };
   const cockpitWheelSize = () => (wide() ? 116 : 112);
 
+  const toggleMapOverlays = () => {
+    const next = !mapOverlaysHidden();
+    mapOverlaysHidden.set(next);
+    if (next) {
+      markPlaceOpen.set(false);
+      resetConfirmOpen.set(false);
+    }
+  };
+
   // =========================================================================
   // Tab 1: Cockpit & Map (100% Full-Canvas VSLAM Map + Translucent Floating HUD)
   // =========================================================================
@@ -654,154 +664,178 @@ export function BodySpaceView(props: {
         onPressPlace={(place) => void navigateToPlace(place.name)}
       />
 
-      {/* 2. Top-Left Floating Status & Empty-Map Onboarding Card */}
+      {/* 2. Top-Left Floating Status & Empty-Map Onboarding Card (toggleable via mapOverlaysHidden) */}
       <View
         class="absolute top-2.5 left-2.5 gap-2"
-        style={{ maxWidth: wide() ? 320 : 250, pointerEvents: "box-none" }}
+        style={{ zIndex: 25, maxWidth: wide() ? 320 : 250, pointerEvents: "box-none" }}
       >
-        <View
-          class="rounded-2xl bg-glass-bg border border-stage-pill-border px-3 py-2 gap-1"
-          style={{ pointerEvents: "auto" }}
+        <If
+          when={!mapOverlaysHidden()}
+          else={
+            <Button
+              testID="body-map-overlays-toggle"
+              accessibilityLabel="显示地图浮层"
+              onPress={toggleMapOverlays}
+              style={{ pointerEvents: "auto" }}
+              class="self-start min-h-8 px-3 rounded-full bg-glass-bg border border-stage-pill-border items-center justify-center active:opacity-75"
+            >
+              <Text class="text-stage-fg text-[11px] font-semibold">显示浮层</Text>
+            </Button>
+          }
         >
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-              <View class={statusDotClass()} />
-              <Text
-                class="text-stage-fg text-xs font-semibold flex-1"
-                style={{ numberOfLines: 1 }}
-              >
-                {status().deviceName}
-              </Text>
-            </View>
-            <If when={status().powerStatus !== null}>
-              <View class="flex-row items-center gap-1">
-                <BatteryIcon
-                  percent={status().powerStatus?.batteryPercent ?? null}
-                  externalPower={status().powerStatus?.externalPower ?? false}
-                />
+          <View
+            class="rounded-2xl bg-glass-bg border border-stage-pill-border px-3 py-2 gap-1"
+            style={{ pointerEvents: "auto" }}
+          >
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                <View class={statusDotClass()} />
                 <Text
-                  class="text-stage-fg text-[11px] font-semibold"
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  class="text-stage-fg text-xs font-semibold flex-1"
+                  style={{ numberOfLines: 1 }}
                 >
-                  {`${status().powerStatus?.batteryPercent ?? 0}%`}
+                  {status().deviceName}
                 </Text>
               </View>
-            </If>
-          </View>
-          <View class="flex-row items-center gap-2">
-            <Text class="text-stage-pill-muted text-[11px]" style={{ numberOfLines: 1 }}>
-              {`${statusLabel()} · ${currentMode()}`}
-            </Text>
-            <If when={isX5Ws() && status().connected}>
-              <Text
-                class="text-stage-pill-muted text-[11px]"
-                style={{ fontVariant: ["tabular-nums"] }}
-              >
-                {`· 节点 ${mapNodesCount()}`}
-              </Text>
-            </If>
-          </View>
-        </View>
-
-        {/* Empty-Map Onboarding Banner */}
-        <If when={isX5Ws() && status().connected && isEmptyMap() && !isMappingMode()}>
-          <View
-            testID="body-empty-map-banner"
-            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-3 gap-2"
-            style={{ pointerEvents: "auto" }}
-          >
-            <Text class="text-stage-fg text-xs font-semibold">{t("emptyMapTitle")}</Text>
-            <Text class="text-stage-pill-muted text-[11px]">{t("emptyMapHint")}</Text>
-            <View class="flex-row items-center gap-2">
+              <If when={status().powerStatus !== null}>
+                <View class="flex-row items-center gap-1">
+                  <BatteryIcon
+                    percent={status().powerStatus?.batteryPercent ?? null}
+                    externalPower={status().powerStatus?.externalPower ?? false}
+                  />
+                  <Text
+                    class="text-stage-fg text-[11px] font-semibold"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {`${status().powerStatus?.batteryPercent ?? 0}%`}
+                  </Text>
+                </View>
+              </If>
               <Button
-                testID="body-start-auto-explore"
+                testID="body-map-overlays-toggle"
+                accessibilityLabel="隐藏地图浮层"
+                onPress={toggleMapOverlays}
+                class="min-h-6 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-stage-fg text-[10px] font-medium">隐藏浮层</Text>
+              </Button>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="text-stage-pill-muted text-[11px]" style={{ numberOfLines: 1 }}>
+                {`${statusLabel()} · ${currentMode()}`}
+              </Text>
+              <If when={isX5Ws() && status().connected}>
+                <Text
+                  class="text-stage-pill-muted text-[11px]"
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
+                  {`· 节点 ${mapNodesCount()}`}
+                </Text>
+              </If>
+            </View>
+          </View>
+
+          {/* Empty-Map Onboarding Banner */}
+          <If when={isX5Ws() && status().connected && isEmptyMap() && !isMappingMode()}>
+            <View
+              testID="body-empty-map-banner"
+              class="rounded-2xl bg-glass-bg border border-stage-pill-border p-3 gap-2"
+              style={{ pointerEvents: "auto" }}
+            >
+              <Text class="text-stage-fg text-xs font-semibold">{t("emptyMapTitle")}</Text>
+              <Text class="text-stage-pill-muted text-[11px]">{t("emptyMapHint")}</Text>
+              <View class="flex-row items-center gap-2">
+                <Button
+                  testID="body-start-auto-explore"
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
+                  class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-primary-foreground text-[11px] font-semibold">
+                    全覆盖自动建图
+                  </Text>
+                </Button>
+                <Button
+                  testID="body-start-manual-map"
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("MANUAL_MAP")}
+                  class="flex-1 min-h-9 px-2.5 rounded-xl bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-stage-fg text-[11px] font-semibold">
+                    {t("startManualMapping")}
+                  </Text>
+                </Button>
+              </View>
+              <View class="flex-row items-center gap-1.5">
+                <Button
+                  testID="body-start-reimpl-explore"
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
+                  class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-stage-pill-muted text-[10px] font-medium">
+                    自研前沿探索
+                  </Text>
+                </Button>
+                <Button
+                  testID="body-start-vendor-explore"
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE")}
+                  class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-stage-pill-muted text-[10px] font-medium">
+                    原厂自动探索
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </If>
+
+          {/* Active Mapping Banner */}
+          <If when={isX5Ws() && status().connected && isMappingMode()}>
+            <View
+              testID="body-active-mapping-banner"
+              class="rounded-2xl bg-glass-bg border border-warning px-3 py-2 flex-row items-center justify-between gap-2"
+              style={{ pointerEvents: "auto" }}
+            >
+              <Text class="text-stage-fg text-[11px] font-semibold flex-1">
+                {`正在建图 (${currentMode()})`}
+              </Text>
+              <Button
+                testID="body-stop-mapping-btn"
                 disabled={mgmtBusy()}
-                onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
-                class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                onPress={() => void switchRobotMode("COMPANION_INTERACT")}
+                class="min-h-8 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
               >
                 <Text class="text-primary-foreground text-[11px] font-semibold">
-                  全覆盖自动建图
-                </Text>
-              </Button>
-              <Button
-                testID="body-start-manual-map"
-                disabled={mgmtBusy()}
-                onPress={() => void switchRobotMode("MANUAL_MAP")}
-                class="flex-1 min-h-9 px-2.5 rounded-xl bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-              >
-                <Text class="text-stage-fg text-[11px] font-semibold">
-                  {t("startManualMapping")}
+                  {t("stopMappingAndSave")}
                 </Text>
               </Button>
             </View>
-            <View class="flex-row items-center gap-1.5">
-              <Button
-                testID="body-start-reimpl-explore"
-                disabled={mgmtBusy()}
-                onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
-                class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-              >
-                <Text class="text-stage-pill-muted text-[10px] font-medium">
-                  自研前沿探索
-                </Text>
-              </Button>
-              <Button
-                testID="body-start-vendor-explore"
-                disabled={mgmtBusy()}
-                onPress={() => void switchRobotMode("LIFELONG_EXPLORE")}
-                class="flex-1 min-h-8 px-2 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-              >
-                <Text class="text-stage-pill-muted text-[10px] font-medium">
-                  原厂自动探索
-                </Text>
-              </Button>
-            </View>
-          </View>
-        </If>
+          </If>
 
-        {/* Active Mapping Banner */}
-        <If when={isX5Ws() && status().connected && isMappingMode()}>
-          <View
-            testID="body-active-mapping-banner"
-            class="rounded-2xl bg-glass-bg border border-warning px-3 py-2 flex-row items-center justify-between gap-2"
-            style={{ pointerEvents: "auto" }}
-          >
-            <Text class="text-stage-fg text-[11px] font-semibold flex-1">
-              {`正在建图 (${currentMode()})`}
-            </Text>
-            <Button
-              testID="body-stop-mapping-btn"
-              disabled={mgmtBusy()}
-              onPress={() => void switchRobotMode("COMPANION_INTERACT")}
-              class="min-h-8 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
+          <If when={mgmtBanner() !== null}>
+            <View
+              class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
+              style={{ pointerEvents: "auto" }}
             >
-              <Text class="text-primary-foreground text-[11px] font-semibold">
-                {t("stopMappingAndSave")}
+              <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
+                {mgmtBanner() ?? ""}
               </Text>
-            </Button>
-          </View>
-        </If>
-
-        <If when={mgmtBanner() !== null}>
-          <View
-            class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
-            style={{ pointerEvents: "auto" }}
-          >
-            <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
-              {mgmtBanner() ?? ""}
-            </Text>
-            <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
-              <Text class="text-stage-pill-muted text-[11px]">×</Text>
-            </Button>
-          </View>
+              <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
+                <Text class="text-stage-pill-muted text-[11px]">×</Text>
+              </Button>
+            </View>
+          </If>
         </If>
       </View>
 
-      {/* 3. Bottom-Left Floating Translucent Map Toolbar (elevated zIndex so popups stay clickable & dismissible) */}
-      <View
-        class="absolute bottom-2.5 left-2.5 gap-2"
-        style={{ zIndex: 20, pointerEvents: "box-none" }}
-      >
+      {/* 3. Bottom-Left Floating Translucent Map Toolbar (hidden when mapOverlaysHidden is true) */}
+      <If when={!mapOverlaysHidden()}>
+        <View
+          class="absolute bottom-2.5 left-2.5 gap-2"
+          style={{ zIndex: 20, pointerEvents: "box-none" }}
+        >
         <If when={markPlaceOpen()}>
           <View
             testID="body-mark-place-card"
@@ -937,12 +971,68 @@ export function BodySpaceView(props: {
           </View>
         </If>
       </View>
+      </If>
 
-      {/* 4. Right-Side Translucent Floating Glass Control Overlay (~40% wide, collapsible) */}
+      {/* 4. Right-Side Translucent Floating Control Overlay:
+             When mapOverlaysHidden is true, keep ONLY the compact Joystick + E-STOP pod so the map stays unobstructed */}
       <View
-        class="absolute top-2.5 right-2.5 bottom-2.5 items-end justify-start"
+        class={
+          mapOverlaysHidden()
+            ? "absolute bottom-2.5 right-2.5 items-end justify-end"
+            : "absolute top-2.5 right-2.5 bottom-2.5 items-end justify-start"
+        }
         style={{ zIndex: 10, pointerEvents: "box-none" }}
       >
+        <If
+          when={!mapOverlaysHidden()}
+          else={
+            <View
+              testID="body-joystick-minimal-pod"
+              class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2 items-center gap-1.5"
+              style={{ width: cockpitWheelSize() + 28, pointerEvents: "auto" }}
+            >
+              <View class="w-full flex-row items-center justify-between gap-1">
+                <Text
+                  testID="body-wheel-vector"
+                  class="text-stage-fg text-[10px] font-medium flex-1"
+                  style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+                >
+                  {wheelVectorLabel()}
+                </Text>
+                <Button
+                  testID="body-wheel-stop"
+                  accessibilityLabel={t("wheelStop")}
+                  disabled={!status().connected}
+                  onPress={() => {
+                    wheelResetToken.update((n) => n + 1);
+                    wheelDraft.set(null);
+                    void props.store.stopBody(true);
+                  }}
+                  class="min-h-7 px-2 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-destructive-foreground text-[10px] font-bold">
+                    {t("wheelStop")}
+                  </Text>
+                </Button>
+              </View>
+              <SteplessWheel
+                testID="body-wheel-joystick"
+                accessibilityLabel={t("directionalWheel")}
+                disabled={!canControlMotion()}
+                resetToken={wheelResetToken()}
+                size={cockpitWheelSize()}
+                onVectorChange={(speed, turn) => {
+                  wheelDraft.set({ speed, turn });
+                  void props.store.setBodyDriveVector(speed, turn);
+                }}
+                onRelease={() => {
+                  wheelDraft.set(null);
+                  void props.store.stopBody();
+                }}
+              />
+            </View>
+          }
+        >
         <If
           when={hudExpanded()}
           else={
@@ -1201,8 +1291,9 @@ export function BodySpaceView(props: {
                   }}
                 />
               </View>
-            </Scroll>
+                </Scroll>
           </View>
+        </If>
         </If>
       </View>
     </View>
