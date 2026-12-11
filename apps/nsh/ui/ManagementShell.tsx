@@ -527,7 +527,7 @@ export function ManagementShell(props: {
               }}
               class="min-h-11 px-3 rounded-full bg-destructive items-center justify-center active:opacity-75"
             >
-              <Text class="text-destructive-foreground text-xs font-bold">
+              <Text class="text-primary-foreground text-xs font-bold">
                 {t("wheelStop")}
               </Text>
             </Button>

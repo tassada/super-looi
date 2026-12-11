@@ -565,16 +565,27 @@ export function createRemoteRuntimeBridge(
         state.bodyStatus = res.status;
         return res.status;
       },
-      scan: (action: any) => client.call("body.scan", { action }),
+      scan: async (durationMs?: number) => {
+        const ms =
+          typeof durationMs === "number" && Number.isFinite(durationMs) ? durationMs : 8000;
+        const status = await client.call("body.scan", { durationMs: ms });
+        if (status) state.bodyStatus = status;
+        return status;
+      },
       x5Http: (
         method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
         path: string,
         payload?: Record<string, unknown>,
       ) => client.call<{ ok: boolean; status: number; data: any }>("body.x5Http", { method, path, payload }),
-      connect: async (deviceId: string | undefined, action: any) => {
-        const status = await client.call("body.connect", { deviceId, action });
-        state.bodyStatus = status;
-        return status;
+      connect: async (deviceId: any, action: any) => {
+        const res = await client.call<any>("body.connect", { deviceId, action });
+        if (res && typeof res === "object" && "status" in res && "configuration" in res) {
+          state.bodyConfiguration = res.configuration;
+          state.bodyStatus = res.status;
+          return res.status;
+        }
+        state.bodyStatus = res;
+        return res;
       },
       disconnect: async (action: any) => {
         const status = await client.call("body.disconnect", { action });

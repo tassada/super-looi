@@ -860,7 +860,7 @@ export function BodySpaceView(props: {
                     style={{ pointerEvents: "auto" }}
                     class="min-h-8 px-3 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
                   >
-                    <Text class="text-destructive-foreground text-[11px] font-semibold">
+                    <Text class="text-primary-foreground text-[11px] font-semibold">
                       取消导航
                     </Text>
                   </Button>
@@ -1077,7 +1077,7 @@ export function BodySpaceView(props: {
                 onPress={() => void cancelActiveNav()}
                 class="h-8 px-2.5 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
               >
-                <Text class="text-destructive-foreground text-[11px] font-semibold">取消导航</Text>
+                <Text class="text-primary-foreground text-[11px] font-semibold">取消导航</Text>
               </Button>
             </If>
             <Button
@@ -1144,7 +1144,7 @@ export function BodySpaceView(props: {
                   }}
                   class="min-h-7 px-2 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
                 >
-                  <Text class="text-destructive-foreground text-[10px] font-bold">
+                  <Text class="text-primary-foreground text-[10px] font-bold">
                     {t("wheelStop")}
                   </Text>
                 </Button>
@@ -1204,7 +1204,7 @@ export function BodySpaceView(props: {
                 }}
                 class="min-h-8 px-2.5 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
               >
-                <Text class="text-destructive-foreground text-[11px] font-bold">
+                <Text class="text-primary-foreground text-[11px] font-bold">
                   {t("wheelStop")}
                 </Text>
               </Button>
@@ -1560,7 +1560,7 @@ export function BodySpaceView(props: {
       <If when={markPlaceOpen() || resetConfirmOpen()}>
         <View
           testID="body-map-modal-backdrop"
-          class="absolute inset-0 items-center justify-center px-4 bg-overlay-scrim"
+          class="absolute inset-0 items-center justify-center px-4 bg-backdrop"
           style={{ zIndex: 60, pointerEvents: "auto" }}
         >
           <If when={markPlaceOpen()}>
@@ -1643,7 +1643,7 @@ export function BodySpaceView(props: {
                   onPress={() => void confirmResetMap()}
                   class="flex-1 h-9 rounded-xl bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
                 >
-                  <Text class="text-destructive-foreground text-xs font-semibold">确认重置</Text>
+                  <Text class="text-primary-foreground text-xs font-semibold">确认重置</Text>
                 </Button>
               </View>
             </View>

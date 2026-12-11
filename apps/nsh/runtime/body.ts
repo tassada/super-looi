@@ -1335,10 +1335,12 @@ export class BodyRuntime {
     if (!this.discoverX5Robots) {
       return this.x5Transport ? this.x5Transport.scanCandidates(timeoutMs) : [];
     }
+    const safeTimeoutMs =
+      typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? timeoutMs : 5000;
     const raw = await this.discoverX5Robots(
       port,
       hintHost,
-      Math.max(2000, Math.min(7500, Math.round(timeoutMs))),
+      Math.max(2000, Math.min(7500, Math.round(safeTimeoutMs))),
     );
     const parsed = JSON.parse(raw) as {
       ok?: boolean;

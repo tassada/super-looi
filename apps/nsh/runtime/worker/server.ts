@@ -143,7 +143,9 @@ export class WorkerRuntimeServer {
         }
       }
 
-      const deadline = Date.now() + Math.max(2000, Math.min(7500, timeoutMs));
+      const safeTimeout =
+        typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? timeoutMs : 5000;
+      const deadline = Date.now() + Math.max(2000, Math.min(7500, safeTimeout));
       const found: Array<Record<string, unknown>> = [];
       const seen = new Set<string>();
       let scanned = 0;

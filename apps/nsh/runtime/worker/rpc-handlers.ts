@@ -366,14 +366,19 @@ export async function dispatchWorkerRpc(
       server.pushBodySnapshot();
       return { configuration: runtime.body.configuration(), status };
     }
-    case "body.scan":
-      return await runtime.body.scan(action());
+    case "body.scan": {
+      const rawMs = params.durationMs ?? params.action;
+      const ms = typeof rawMs === "number" && Number.isFinite(rawMs) ? rawMs : 8000;
+      const status = await runtime.body.scan(ms);
+      server.pushBodySnapshot();
+      return status;
+    }
     case "body.x5Http":
       return await runtime.body.requestX5Http(params.method, params.path, params.payload);
     case "body.connect": {
       const status = await runtime.body.connect(params.deviceId);
       server.pushBodySnapshot();
-      return status;
+      return { configuration: runtime.body.configuration(), status };
     }
     case "body.disconnect": {
       const status = await runtime.body.disconnect();
