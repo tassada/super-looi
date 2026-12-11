@@ -13,6 +13,7 @@ import {
   type EbcControlLease,
   type EbcFurnitureEntry,
   type EbcLeaseConflict,
+  type EbcMapSnapshotResponse,
   type EbcMapStatus,
   type EbcPersonEntry,
   type EbcPlaceEntry,
@@ -585,6 +586,81 @@ export class EbcClient {
       status,
       mapStatus: body as EbcMapStatus,
     };
+  }
+
+  /** Fetch 2D VSLAM map snapshot (`GET /api/mgmt/v1/map/snapshot`) with optional `since_crc`. */
+  public async getMapSnapshot(
+    options: { readonly sinceCrc?: string; readonly maxDim?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<EbcMapSnapshotResponse> {
+    const params = new URLSearchParams();
+    params.set("format", "json");
+    if (options.sinceCrc) params.set("since_crc", options.sinceCrc);
+    if (typeof options.maxDim === "number" && Number.isFinite(options.maxDim)) {
+      params.set("max_dim", String(Math.max(128, Math.min(1024, Math.round(options.maxDim)))));
+    }
+    const path = `/api/mgmt/v1/map/snapshot?${params.toString()}`;
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "GET",
+      path,
+      undefined,
+      options.signal,
+    );
+    if (status === 304) {
+      return {
+        ok: true,
+        has_map: true,
+        not_modified: true,
+        crc32: options.sinceCrc,
+        status: 304,
+      };
+    }
+    if (isLegacyNotSupportedStatus(status) || !ok) {
+      return {
+        ok: false,
+        has_map: false,
+        status,
+      };
+    }
+    return {
+      ...(body as unknown as EbcMapSnapshotResponse),
+      ok: body.ok !== false,
+      has_map: Boolean(body.has_map),
+      status,
+    };
+  }
+
+  /** Switch robot runtime mode via human management plane (`POST /api/mgmt/v1/map/mode`). */
+  public async setMapMode(
+    mode: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/map/mode",
+      { mode: mode.trim(), client_id: this.getClientId() },
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, accepted: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
+  }
+
+  /** Reset family map database (`POST /api/mgmt/v1/map/reset`, requires `confirm: "RESET_MAP"`). */
+  public async resetMap(
+    confirm: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const { ok, status, body } = await this.requestJsonWithStatus(
+      "POST",
+      "/api/mgmt/v1/map/reset",
+      { confirm: confirm.trim(), client_id: this.getClientId() },
+      signal,
+    );
+    if (isLegacyNotSupportedStatus(status)) {
+      return { ok: false, accepted: false, reason_code: "MGMT_UNSUPPORTED_LEGACY", status };
+    }
+    return { ...body, ok: ok && body.ok !== false, status };
   }
 
   /** List semantic places & isolated AI furniture (`GET /api/mgmt/v1/places`). */

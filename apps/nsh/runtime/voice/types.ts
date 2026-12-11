@@ -243,6 +243,10 @@ export interface VoiceRuntimeOptions {
       turn?: number;
     },
   ) => Promise<unknown>;
+  bodyCapabilities?: () => {
+    readonly headPitch?: boolean;
+    readonly fillLight?: boolean;
+  };
   stopVoiceMotion?: () => Promise<unknown>;
   redactSecrets?: (text: string) => string;
   onSessionEnd?: () => void;

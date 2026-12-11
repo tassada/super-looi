@@ -147,6 +147,7 @@ export class VoiceRuntime {
       setExpression: this.options.setExpression,
       expressionResolver: this.options.expressionResolver,
       controlBody: this.options.controlBody,
+      bodyCapabilities: this.options.bodyCapabilities,
       home: home && { runtime: home, references: new VoiceHomeReferences() },
       schedule: this.options.schedule?.(),
       pluginTools: this.options.pluginVoiceTools?.(),
@@ -1432,6 +1433,7 @@ export class VoiceRuntime {
         this.options.onConversationActivity?.();
       },
       controlBody: this.options.controlBody,
+      bodyCapabilities: this.options.bodyCapabilities,
       stopVoiceMotion: this.options.stopVoiceMotion,
       redactSecrets: this.options.redactSecrets,
       onAudioLevel: this.options.onAudioLevel,

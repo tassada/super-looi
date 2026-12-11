@@ -3,7 +3,7 @@ export const DEFAULT_X5_PORT = 18095;
 export const DEFAULT_CLIENT_ID = "super-looi-deepanobot";
 export const DEFAULT_AUTO_CONNECT = true;
 export const DEFAULT_ENABLE_FACE_TRACKING = true;
-export const DEFAULT_SPEED_PRESET: DeepanoBotSpeedGear = "standard";
+export const DEFAULT_SPEED_PRESET: DeepanoBotSpeedGear = "high";
 
 /** ARCH-V3-25 canonical 4-gear human speed presets. */
 export type DeepanoBotSpeedGear = "gentle" | "standard" | "agile" | "high";
@@ -192,9 +192,49 @@ export interface EbcMapStatus {
   readonly map_pose?: EbcMapPose;
   readonly db_exists?: boolean;
   readonly db_fingerprint?: string;
+  readonly map_nodes_count?: number;
+  readonly is_empty_map?: boolean;
   readonly keepout_enforced?: boolean;
   readonly places_count?: number;
   readonly ai_furniture_count?: number;
+}
+
+export interface EbcMapSnapshotGrid {
+  readonly width: number;
+  readonly height: number;
+  readonly resolution_m: number;
+  readonly origin_x_m: number;
+  readonly origin_y_m: number;
+  readonly origin_yaw_rad: number;
+}
+
+export interface EbcMapSnapshotResponse {
+  readonly ok: boolean;
+  readonly has_map: boolean;
+  readonly not_modified?: boolean;
+  readonly crc32?: string;
+  readonly ts_ms?: number;
+  readonly source?: string;
+  readonly map_nodes_count?: number;
+  readonly is_empty_map?: boolean;
+  readonly grid?: EbcMapSnapshotGrid | null;
+  readonly robot_pose?: EbcMapPose;
+  readonly places?: readonly EbcPlaceEntry[];
+  readonly nav_goal?: { readonly x?: number; readonly y?: number; readonly name?: string } | null;
+  readonly image_mime?: string;
+  readonly image_data_uri?: string | null;
+  readonly image_bytes?: number;
+  readonly status?: number;
+}
+
+export interface EbcHardwareCapabilities {
+  readonly chassis_drive?: boolean;
+  readonly in_place_spin?: boolean;
+  readonly lateral_strafe?: boolean;
+  readonly head_pitch?: boolean;
+  readonly fill_light?: boolean;
+  readonly map_building?: boolean;
+  readonly map_snapshot?: boolean;
 }
 
 export interface EbcPlacesResponse {
@@ -227,6 +267,9 @@ export interface EbcCapabilities {
   readonly can_spin_in_place?: boolean;
   readonly can_strafe?: boolean;
   readonly has_head_gimbal?: boolean;
+  readonly has_fill_light?: boolean;
+  readonly hardware_capabilities?: EbcHardwareCapabilities;
+  readonly unsupported_hardware_hints?: readonly string[];
   readonly gimbal_dof?: number;
   readonly mount_yaw_offset_rad?: number;
   readonly roof_payload_height_m?: number;
@@ -320,6 +363,7 @@ export interface PetRobotX5State {
   readonly robotPolicy: EmbodiedPolicy | null;
   readonly policySyncStatus: PolicySyncStatus;
   readonly mapStatus: EbcMapStatus | null;
+  readonly mapSnapshot?: EbcMapSnapshotResponse | null;
   readonly lastEvent: PetRobotX5EventLogEntry | null;
   readonly recentEvents: readonly PetRobotX5EventLogEntry[];
   readonly lastFaceTurnAtMs: number | null;
@@ -389,6 +433,25 @@ export type PetRobotX5Command =
   | {
       readonly type: "cancel_task";
       readonly reason?: string;
+    }
+  | {
+      readonly type: "set_map_mode";
+      readonly mode: string;
+    }
+  | {
+      readonly type: "reset_map";
+      readonly confirm: string;
+    }
+  | {
+      readonly type: "get_map_snapshot";
+      readonly sinceCrc?: string;
+      readonly maxDim?: number;
+    }
+  | {
+      readonly type: "navigate_goal";
+      readonly x?: number;
+      readonly y?: number;
+      readonly placeName?: string;
     }
   | { readonly type: "refresh_management" }
   | { readonly type: "reconnect" }

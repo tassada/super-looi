@@ -25,11 +25,14 @@ const VOICE_INSTRUCTIONS_CACHE = new Map<string, string>();
 function cachedVoiceInstructions(
   language: ConversationLanguage,
   continuing: boolean,
+  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean },
 ): string {
-  const key = `${language}:${continuing ? 1 : 0}`;
+  const headKey = bodyCapabilities?.headPitch === false ? "0" : "1";
+  const lightKey = bodyCapabilities?.fillLight === false ? "0" : "1";
+  const key = `${language}:${continuing ? 1 : 0}:${headKey}${lightKey}`;
   let cached = VOICE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
-    cached = voiceInstructions(language, continuing);
+    cached = voiceInstructions(language, continuing, bodyCapabilities);
     VOICE_INSTRUCTIONS_CACHE.set(key, cached);
   }
   return cached;
@@ -244,6 +247,7 @@ class SessionRuntime implements VoiceSession {
         setExpression: this.options.setExpression,
         expressionResolver: this.options.expressionResolver,
         controlBody: this.options.controlBody,
+        bodyCapabilities: this.options.bodyCapabilities,
         pluginTools,
         evaluateToolCall: this.options.evaluateVoiceToolCall,
         redactSecrets: this.options.redactSecrets,
@@ -548,6 +552,7 @@ class SessionRuntime implements VoiceSession {
     const base = cachedVoiceInstructions(
       this.conversationLanguage,
       this.continuingLanguage,
+      this.options.bodyCapabilities?.(),
     );
     this.renderedLanguage = this.conversationLanguage;
     this.renderedContinuing = this.continuingLanguage;

@@ -35,6 +35,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly continuingLanguage?: boolean;
   readonly history?: readonly VoiceConversationMessage[];
   readonly ambientContext?: string;
+  readonly bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean };
   readonly previousHomeChoices?: string;
   readonly pluginContextNote?: string;
   readonly turnWaterfallNote?: string;
@@ -121,11 +122,17 @@ function buildHistoryMessages(
 
 const BASE_INSTRUCTIONS_CACHE = new Map<string, string>();
 
-function cachedVoiceInstructions(language: ConversationLanguage, continuingLanguage?: boolean): string {
-  const key = `${language}:${continuingLanguage ? "1" : "0"}`;
+function cachedVoiceInstructions(
+  language: ConversationLanguage,
+  continuingLanguage?: boolean,
+  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean },
+): string {
+  const headKey = bodyCapabilities?.headPitch === false ? "0" : "1";
+  const lightKey = bodyCapabilities?.fillLight === false ? "0" : "1";
+  const key = `${language}:${continuingLanguage ? "1" : "0"}:${headKey}${lightKey}`;
   let cached = BASE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
-    cached = voiceInstructions(language, continuingLanguage);
+    cached = voiceInstructions(language, continuingLanguage, bodyCapabilities);
     BASE_INSTRUCTIONS_CACHE.set(key, cached);
   }
   return cached;
@@ -133,7 +140,11 @@ function cachedVoiceInstructions(language: ConversationLanguage, continuingLangu
 
 function buildSystemPrompt(options: RunCascadedLlmTurnOptions): string {
   const parts: string[] = [
-    cachedVoiceInstructions(options.language, options.continuingLanguage),
+    cachedVoiceInstructions(
+      options.language,
+      options.continuingLanguage,
+      options.bodyCapabilities,
+    ),
     CASCADED_SPOKEN_ADDENDUM,
   ];
   const pushTrimmed = (value: string | undefined) => {

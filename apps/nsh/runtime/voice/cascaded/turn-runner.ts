@@ -68,6 +68,7 @@ export interface CascadedVoiceSessionOptions {
   readonly isQuietHoursNow?: () => boolean;
   readonly onConversationActivity?: () => void;
   readonly controlBody?: VoiceToolHost["controlBody"];
+  readonly bodyCapabilities?: () => { readonly headPitch?: boolean; readonly fillLight?: boolean };
   readonly stopVoiceMotion?: () => Promise<unknown>;
   readonly redactSecrets?: (text: string) => string;
   readonly fetch?: typeof globalThis.fetch;
@@ -95,6 +96,7 @@ export function buildCascadedToolDefinitions(
       setExpression: options.setExpression,
       expressionResolver: options.expressionResolver,
       controlBody: options.controlBody,
+      bodyCapabilities: options.bodyCapabilities,
       pluginTools,
       evaluateToolCall: options.evaluateVoiceToolCall,
       redactSecrets: options.redactSecrets,
@@ -142,6 +144,7 @@ export interface TurnExecutionHost {
   readonly getHistory: () => readonly VoiceConversationMessage[];
   readonly getTools: () => readonly VoiceToolDefinition[];
   readonly getAmbientContext?: () => string;
+  readonly getBodyCapabilities?: () => { readonly headPitch?: boolean; readonly fillLight?: boolean } | undefined;
   readonly previousHomeChoices: string;
   readonly getPluginContextNote: () => string;
   readonly getContextNote: () => string;
@@ -365,6 +368,7 @@ function buildLlmTurnBaseOptions(
     continuingLanguage: host.getContinuingLanguage(),
     history: params.history,
     ambientContext: host.getAmbientContext?.(),
+    bodyCapabilities: host.getBodyCapabilities?.(),
     previousHomeChoices: host.previousHomeChoices,
     pluginContextNote: host.getPluginContextNote(),
     turnWaterfallNote: params.turnWaterfallNote,

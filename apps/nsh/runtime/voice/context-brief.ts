@@ -85,10 +85,16 @@ export interface AmbientHomeDeviceItem {
   readonly simulation?: boolean;
 }
 
+export interface AmbientBodyCapabilities {
+  readonly headPitch?: boolean;
+  readonly fillLight?: boolean;
+}
+
 export interface VoiceAmbientContextSnapshot {
   readonly now?: Date;
   readonly isQuietHours?: boolean;
   readonly bodyConnected?: boolean;
+  readonly bodyCapabilities?: AmbientBodyCapabilities;
   readonly memoryBody?: string;
   readonly tasks?: readonly VoiceTaskStatusSnapshot[];
   readonly schedules?: readonly AmbientScheduleItem[];
@@ -207,6 +213,19 @@ export function buildVoiceAmbientContext(snapshot: VoiceAmbientContextSnapshot):
     snapshot.bodyConnected ? "LOOI 底座已连接" : "",
   ].filter(Boolean);
   sections.push(statusTags.join("；"));
+
+  const missingHardware: string[] = [];
+  if (snapshot.bodyCapabilities?.headPitch === false) {
+    missingHardware.push("抬头/低头俯仰（无头部云台）");
+  }
+  if (snapshot.bodyCapabilities?.fillLight === false) {
+    missingHardware.push("机载补光灯（无补光灯硬件）");
+  }
+  if (missingHardware.length > 0) {
+    sections.push(
+      `当前底盘硬件限制：不支持${missingHardware.join("、")}；严禁调用或承诺执行这些动作，被问及时请如实说明当前底盘暂不支持。`,
+    );
+  }
 
   const memory = snapshot.memoryBody?.trim();
   if (memory) {

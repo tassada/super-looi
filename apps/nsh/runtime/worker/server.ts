@@ -302,6 +302,7 @@ export class WorkerRuntimeServer {
         this.pushBodySnapshot();
         return receipt as any;
       },
+      bodyCapabilities: () => this.runtime.body.hardwareCapabilities(),
       stopVoiceMotion: async () => {
         await this.runtime.body.stopNonPluginMotion();
         this.pushBodySnapshot();

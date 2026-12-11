@@ -29,6 +29,7 @@ import {
 } from "@super-looi/looi-driver";
 import {
   DEFAULT_CLIENT_ID,
+  DEFAULT_SPEED_PRESET,
   DEFAULT_X5_HOST,
   DEFAULT_X5_PORT,
   type EbcCapabilities,
@@ -44,6 +45,9 @@ import {
   matchLocalStopCommand,
   petrobotX5Definition,
 } from "../plugins/petrobot-x5/runtime/index.js";
+import { buildControlLooiBodySchema, createControlLooiBody } from "../runtime/voice/tools/control-looi-body.js";
+import { buildVoiceAmbientContext } from "../runtime/voice/context-brief.js";
+import { voiceInstructions } from "../runtime/voice/prompts.js";
 
 class MockPluginWs implements PluginWebSocketConnection {
   public readonly sent: string[] = [];
@@ -841,7 +845,7 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
     ),
   );
 
-  // ARCH-V3-25 4-gear speed preset scales express micro-motions (standard=0.65, gentle/slow=0.45, agile=0.85, high=1.0).
+  // ARCH-V3-25 4-gear speed preset scales express micro-motions (default high=1.0, gentle/slow=0.45, standard=0.65, agile=0.85).
   const expressTool = taskTools.find((t) => t.name === "petrobot_express")!;
   await expressTool.execute("c5", { op: "wiggle", intensity: 0.7, ttl_ms: 900 });
   assert.ok(
@@ -850,7 +854,7 @@ test("DeepanoBot registers safe default tools, dynamically updates on capability
         c.url.endsWith("/api/ebc/v1/express") &&
         (c.body as any)?.op === "wiggle" &&
         (c.body as any)?.ttl_ms === 900 &&
-        (c.body as any)?.speed_scale === 0.65 &&
+        (c.body as any)?.speed_scale === 1.0 &&
         (c.body as any)?.client_id === DEFAULT_CLIENT_ID,
     ),
   );
@@ -1029,7 +1033,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((15 * Math.PI) / 180).toFixed(4)),
-    speed_scale: 0.65,
+    speed_scale: 1,
     client_id: DEFAULT_CLIENT_ID,
   });
 
@@ -1047,7 +1051,7 @@ test("petrobot-x5 vision face micro-turn enforces COMPANION_INTERACT+NORMAL gate
     type: "express",
     op: "turn_to_bearing",
     delta_yaw_rad: Number(((-18 * Math.PI) / 180).toFixed(4)),
-    speed_scale: 0.65,
+    speed_scale: 1,
     client_id: DEFAULT_CLIENT_ID,
   });
 
@@ -1547,5 +1551,110 @@ test("ARCH-V3-25 bounded step_move, place CRUD tools, management helpers, and no
     h.httpCalls.some((c) => c.method === "DELETE" && c.url.endsWith("/api/mgmt/v1/persons/p_alex")),
   );
 
+  await h.plugin.stop();
+});
+
+test("Sprint 2: X5 default speed gear is high (1.0 m/s), hardware capabilities block head/light, and voice schema/prompts prune unavailable hardware", async () => {
+  assert.equal(DEFAULT_SPEED_PRESET, "high");
+
+  const slots = new Map<string, string>();
+  const vault: Vault = {
+    get: (k) => slots.get(k) ?? "",
+    set: (k, v) => {
+      slots.set(k, v);
+    },
+    remove: (k) => {
+      slots.delete(k);
+    },
+  };
+  const body = new BodyRuntime({ vault });
+  const initStatus = body.status();
+  assert.equal(initStatus.mode, "x5_ws");
+  assert.equal(initStatus.hardwareCapabilities.headPitch, false);
+  assert.equal(initStatus.hardwareCapabilities.fillLight, false);
+  assert.equal(initStatus.hardwareCapabilities.mapBuilding, true);
+  assert.equal(initStatus.hardwareCapabilities.mapSnapshot, true);
+
+  const headRej = await body.control({ action: "head_up" });
+  assert.equal(headRej.status, "rejected");
+  assert.ok(headRej.reason?.includes("HARDWARE_CAPABILITY_UNSUPPORTED"));
+
+  const lightRej = await body.control({ action: "light_on" });
+  assert.equal(lightRej.status, "rejected");
+  assert.ok(lightRej.reason?.includes("HARDWARE_CAPABILITY_UNSUPPORTED"));
+
+  await body.configure({ mode: "simulation" });
+  const simCaps = body.hardwareCapabilities();
+  assert.equal(simCaps.headPitch, true);
+  assert.equal(simCaps.fillLight, true);
+  body.close();
+
+  const prunedSchema = buildControlLooiBodySchema({ headPitch: false, fillLight: false });
+  const actionEnum = prunedSchema.parameters.properties.action?.enum ?? [];
+  assert.ok(!actionEnum.includes("head_up"));
+  assert.ok(!actionEnum.includes("head_set"));
+  assert.ok(!actionEnum.includes("light_on"));
+  assert.ok(!actionEnum.includes("light_set"));
+  assert.ok(actionEnum.includes("move"));
+  assert.ok(actionEnum.includes("stop"));
+  assert.equal(prunedSchema.parameters.properties.head_degrees, undefined);
+  assert.equal(prunedSchema.parameters.properties.brightness, undefined);
+
+  let controlCalled = false;
+  const bodyTool = createControlLooiBody({
+    bodyCapabilities: () => ({ headPitch: false, fillLight: false }),
+    controlBody: async () => {
+      controlCalled = true;
+      return { status: "verified" };
+    },
+  });
+  const blockedHead = (await bodyTool.execute({ action: "head_up" })) as Record<string, unknown>;
+  assert.equal(blockedHead.code, "HARDWARE_CAPABILITY_UNSUPPORTED");
+  const blockedLight = (await bodyTool.execute({ action: "light_on" })) as Record<string, unknown>;
+  assert.equal(blockedLight.code, "HARDWARE_CAPABILITY_UNSUPPORTED");
+  assert.equal(controlCalled, false);
+
+  const ambient = buildVoiceAmbientContext({
+    bodyConnected: true,
+    bodyCapabilities: { headPitch: false, fillLight: false },
+  });
+  assert.ok(ambient.includes("不支持抬头/低头俯仰"));
+  assert.ok(ambient.includes("机载补光灯"));
+
+  const prompt = voiceInstructions("zh-CN", false, { headPitch: false, fillLight: false });
+  assert.ok(prompt.includes("无抬头/低头俯仰和机载补光灯硬件"));
+  assert.ok(prompt.includes("严禁调用或承诺执行这些动作"));
+
+  const defaultPrompt = voiceInstructions("zh-CN", false);
+  assert.ok(defaultPrompt.includes("仅用户操作机器人自身抬头、移动、补光灯或查电量时调 control_looi_body"));
+});
+
+test("Sprint 2: DeepanoBot plugin handles set_map_mode, get_map_snapshot, and reset_map", async () => {
+  const h = createHarness();
+  await h.plugin.start();
+  await h.plugin.handleCommand({ type: "set_map_mode", mode: "AUTO_EXPLORE" });
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.method === "POST" &&
+        c.url.endsWith("/api/mgmt/v1/map/mode") &&
+        (c.body as any)?.mode === "AUTO_EXPLORE",
+    ),
+  );
+  await h.plugin.handleCommand({ type: "get_map_snapshot", maxDim: 512 });
+  assert.ok(
+    h.httpCalls.some(
+      (c) => c.method === "GET" && c.url.includes("/api/mgmt/v1/map/snapshot?"),
+    ),
+  );
+  await h.plugin.handleCommand({ type: "reset_map", confirm: "RESET_MAP" });
+  assert.ok(
+    h.httpCalls.some(
+      (c) =>
+        c.method === "POST" &&
+        c.url.endsWith("/api/mgmt/v1/map/reset") &&
+        (c.body as any)?.confirm === "RESET_MAP",
+    ),
+  );
   await h.plugin.stop();
 });

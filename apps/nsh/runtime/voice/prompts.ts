@@ -32,13 +32,36 @@ ${deviceControlInstructions}
     `,
 } as const;
 
+export interface VoicePromptBodyCapabilities {
+  readonly headPitch?: boolean;
+  readonly fillLight?: boolean;
+}
+
 export function voiceInstructions(
   language: ConversationLanguage = "zh-CN",
   continuing = false,
+  bodyCapabilities?: VoicePromptBodyCapabilities,
 ): string {
   const current = language === "en-US" ? "English" : "Simplified Chinese";
+  const headSupported = bodyCapabilities?.headPitch !== false;
+  const lightSupported = bodyCapabilities?.fillLight !== false;
+  let baseInstructions: string = voicePrompts.instructions;
+  if (!headSupported || !lightSupported) {
+    const supportedActions: string[] = [];
+    if (headSupported) supportedActions.push("抬头");
+    supportedActions.push("移动");
+    if (lightSupported) supportedActions.push("补光灯");
+    supportedActions.push("查电量");
+    const unsupportedHardware: string[] = [];
+    if (!headSupported) unsupportedHardware.push("抬头/低头俯仰");
+    if (!lightSupported) unsupportedHardware.push("机载补光灯");
+    baseInstructions = baseInstructions.replace(
+      "3. 机器人底座：仅用户操作机器人自身抬头、移动、补光灯或查电量时调 control_looi_body，仅据回执报告结果。",
+      `3. 机器人底座：仅用户操作机器人自身${supportedActions.join("、")}时调 control_looi_body，仅据回执报告结果。当前底盘无${unsupportedHardware.join("和")}硬件，严禁调用或承诺执行这些动作，被问及时请如实告知当前底盘不支持。`,
+    );
+  }
   return (
-    voicePrompts.instructions +
+    baseInstructions +
     "\n" +
     conversationLanguageInstructions(language) +
     (continuing

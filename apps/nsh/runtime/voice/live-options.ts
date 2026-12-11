@@ -71,6 +71,10 @@ export interface LiveVoiceSessionOptions {
       turn?: number;
     },
   ) => Promise<unknown>;
+  bodyCapabilities?: () => {
+    readonly headPitch?: boolean;
+    readonly fillLight?: boolean;
+  };
   stopVoiceMotion?: () => Promise<unknown>;
   redactSecrets?: (text: string) => string;
   onStatePatch: (

@@ -572,14 +572,21 @@ export class MobileRuntime {
       homeDevices = [];
     }
     let bodyConnected = false;
+    let bodyCapabilities: { readonly headPitch?: boolean; readonly fillLight?: boolean } | undefined;
     try {
-      bodyConnected = this.body.status().connected === true;
+      const bodySnap = this.body.status();
+      bodyConnected = bodySnap.connected === true;
+      bodyCapabilities = {
+        headPitch: bodySnap.hardwareCapabilities.headPitch,
+        fillLight: bodySnap.hardwareCapabilities.fillLight,
+      };
     } catch {
       bodyConnected = false;
     }
     return buildVoiceAmbientContext({
       isQuietHours,
       bodyConnected,
+      bodyCapabilities,
       memoryBody,
       tasks,
       schedules,

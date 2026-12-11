@@ -138,6 +138,7 @@ export class CascadedVoiceSession implements VoiceSession {
       setLanguage: (lang, continuing) => { this.conversationLanguage = lang; this.continuingLanguage = continuing; },
       getHistory: () => this.conversationHistory, getTools: () => this.toolDefinitions,
       getAmbientContext: () => this.options.ambientContext?.() ?? "",
+      getBodyCapabilities: () => this.options.bodyCapabilities?.(),
       previousHomeChoices: this.previousHomeChoices,
       getPluginContextNote: () => this.pluginContextNote,
       getContextNote: () => (this.options.getContextNote?.() ?? this.contextNote).trim(),

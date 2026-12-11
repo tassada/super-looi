@@ -455,81 +455,92 @@ export function ManagementShell(props: {
             contentClass="flex-row items-center gap-1.5 h-11"
           >
             <Button
-              testID="body-mode-ble"
-              selected={props.store.bodyStatus().mode === "real_ble"}
-              onPress={() =>
-                void props.store.configureBody({ mode: "real_ble" })
-              }
+              testID="body-tab-cockpit"
+              selected={props.store.bodyActiveTab() === "cockpit"}
+              onPress={() => props.store.setBodyActiveTab("cockpit")}
               class={
-                props.store.bodyStatus().mode === "real_ble"
+                props.store.bodyActiveTab() === "cockpit"
                   ? "min-h-11 px-3 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
                   : "min-h-11 px-3 rounded-full border border-border bg-muted items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
               }
             >
               <Text
                 class={
-                  props.store.bodyStatus().mode === "real_ble"
+                  props.store.bodyActiveTab() === "cockpit"
                     ? "text-primary-foreground text-xs font-semibold"
                     : "text-muted-foreground text-xs font-medium"
                 }
               >
-                {t("bleDock")}
+                {t("bodyTabCockpit")}
               </Text>
             </Button>
             <Button
-              testID="body-mode-x5"
-              selected={props.store.bodyStatus().mode === "x5_ws"}
-              onPress={() =>
-                void props.store.configureBody({ mode: "x5_ws" })
-              }
+              testID="body-tab-places"
+              selected={props.store.bodyActiveTab() === "places_persons"}
+              onPress={() => props.store.setBodyActiveTab("places_persons")}
               class={
-                props.store.bodyStatus().mode === "x5_ws"
+                props.store.bodyActiveTab() === "places_persons"
                   ? "min-h-11 px-3 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
                   : "min-h-11 px-3 rounded-full border border-border bg-muted items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
               }
             >
               <Text
                 class={
-                  props.store.bodyStatus().mode === "x5_ws"
+                  props.store.bodyActiveTab() === "places_persons"
                     ? "text-primary-foreground text-xs font-semibold"
                     : "text-muted-foreground text-xs font-medium"
                 }
               >
-                {t("x5WsDock")}
+                {t("bodyTabPlacesPersons")}
               </Text>
             </Button>
             <Button
-              testID="body-mode-sim"
-              selected={props.store.bodyStatus().mode === "simulation"}
-              onPress={() =>
-                void props.store.configureBody({ mode: "simulation" })
-              }
+              testID="body-tab-capabilities"
+              selected={props.store.bodyActiveTab() === "capabilities"}
+              onPress={() => props.store.setBodyActiveTab("capabilities")}
               class={
-                props.store.bodyStatus().mode === "simulation"
+                props.store.bodyActiveTab() === "capabilities"
                   ? "min-h-11 px-3 rounded-full bg-primary border border-transparent items-center justify-center transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
                   : "min-h-11 px-3 rounded-full border border-border bg-muted items-center justify-center hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
               }
             >
               <Text
                 class={
-                  props.store.bodyStatus().mode === "simulation"
+                  props.store.bodyActiveTab() === "capabilities"
                     ? "text-primary-foreground text-xs font-semibold"
                     : "text-muted-foreground text-xs font-medium"
                 }
               >
-                {t("simulationMode")}
+                {t("bodyTabCapabilities")}
               </Text>
             </Button>
           </Scroll>
-          <IconButton
-            testID="body-scan-btn"
-            icon="scan"
-            label={props.store.bodyStatus().scanning
-              ? t("scanningNearbyDocks")
-              : t("scanNearbyDocks")}
-            busy={props.store.bodyStatus().scanning}
-            onPress={() => void props.store.scanBodyDevices()}
-          />
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <Button
+              testID="body-topbar-estop"
+              accessibilityLabel={t("wheelStop")}
+              onPress={() => {
+                void props.store.stopBody(true);
+                if (props.store.bodyStatus().mode === "x5_ws") {
+                  void props.store.requestX5Http("POST", "/api/ebc/v1/estop", {});
+                }
+              }}
+              class="min-h-11 px-3 rounded-full bg-destructive items-center justify-center active:opacity-75"
+            >
+              <Text class="text-destructive-foreground text-xs font-bold">
+                {t("wheelStop")}
+              </Text>
+            </Button>
+            <IconButton
+              testID="body-scan-btn"
+              icon="scan"
+              label={props.store.bodyStatus().scanning
+                ? t("scanningNearbyDocks")
+                : t("scanNearbyDocks")}
+              busy={props.store.bodyStatus().scanning}
+              onPress={() => void props.store.scanBodyDevices()}
+            />
+          </View>
         </View>
       </RetainedContextSlot>
 

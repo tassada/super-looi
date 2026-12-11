@@ -218,9 +218,21 @@ export function buildRobotContextSummary(state: PetRobotX5State): string {
   if (cfg.enabledCapabilities.mapNav) activeCaps.push("地图导航/地点管理");
   if (cfg.enabledCapabilities.maplessFollow) activeCaps.push("人物跟随");
 
+  const hwMissing: string[] = [];
+  const hwCaps = caps?.hardware_capabilities;
+  const hasHead = hwCaps?.head_pitch ?? caps?.has_head_gimbal ?? false;
+  const hasLight = hwCaps?.fill_light ?? caps?.has_fill_light ?? false;
+  if (!hasHead) hwMissing.push("抬头/低头云台");
+  if (!hasLight) hwMissing.push("机载补光灯");
+  const hwLimitLine =
+    hwMissing.length > 0
+      ? `硬件能力限制: 当前底盘不支持${hwMissing.join("、")}（严禁承诺或尝试调用）。`
+      : "";
+
   return [
     `[DeepanoBot] 连接=${state.connectionState} (${hostLabel}) | 速度档位=${cfg.speedPreset} | client_id=${cfg.clientId}`,
     `模式=${mode} | 安全态=${guard} | 电量=${battery}${estopTag}${blockerTag}${leaseConflictTag}`,
+    ...(hwLimitLine ? [hwLimitLine] : []),
     `已启用MCP能力: ${activeCaps.length > 0 ? activeCaps.join("、") : "无"}`,
     `已知地点(places): ${placesText}`,
     `已建档家庭成员(persons): ${personsText}`,
@@ -756,6 +768,48 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "cancel_task":
         await this.client.cancelTask(command.reason);
         return this.ctx.getState();
+      case "set_map_mode": {
+        const mode = command.mode.trim();
+        if (mode) {
+          await this.client.setMapMode(mode);
+          await this.fetchMapStatus().catch(() => {});
+          await this.client.refreshSnapshots().catch(() => {});
+        }
+        return this.ctx.getState();
+      }
+      case "reset_map": {
+        await this.client.resetMap(command.confirm);
+        this.ctx.setState((prev) => ({ ...prev, mapSnapshot: null }));
+        await this.fetchMapStatus().catch(() => {});
+        await this.client.refreshSnapshots().catch(() => {});
+        return this.ctx.getState();
+      }
+      case "get_map_snapshot": {
+        const snap = await this.client.getMapSnapshot({
+          sinceCrc: command.sinceCrc,
+          maxDim: command.maxDim,
+        });
+        if (!snap.not_modified) {
+          this.ctx.setState((prev) => ({ ...prev, mapSnapshot: snap }));
+        }
+        return this.ctx.getState();
+      }
+      case "navigate_goal": {
+        if (command.placeName && command.placeName.trim()) {
+          await this.client.sendIntent({
+            intent: "goto",
+            place_name: command.placeName.trim(),
+          });
+        } else if (typeof command.x === "number" && typeof command.y === "number") {
+          await this.client.sendIntent({
+            intent: "goto_xy",
+            x: command.x,
+            y: command.y,
+          });
+        }
+        await this.client.refreshSnapshots().catch(() => {});
+        return this.ctx.getState();
+      }
       case "refresh_management":
         await this.refreshManagementSnapshots();
         return this.ctx.getState();

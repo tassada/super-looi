@@ -22,12 +22,35 @@ export function createBodyTools(host: BodyToolsHost): AgentTool<any>[] {
     content: [{ type: "text" as const, text: JSON.stringify(value) }],
     details: { value },
   });
+  const initialCaps = host.body.hardwareCapabilities();
+  const allowedActions: BodyControlAction[] = [
+    ...(initialCaps.headPitch
+      ? (["head_up", "head_center", "head_down", "head_set"] as const)
+      : []),
+    "forward",
+    "backward",
+    "turn_left",
+    "turn_right",
+    "move",
+    ...(initialCaps.fillLight
+      ? (["light_on", "light_off", "light_set"] as const)
+      : []),
+    "read_power",
+    "stop",
+  ];
+  const unavailableHints: string[] = [];
+  if (!initialCaps.headPitch) unavailableHints.push("head pitch (no head gimbal)");
+  if (!initialCaps.fillLight) unavailableHints.push("built-in fill light (no fill light hardware)");
+  const unavailableClause =
+    unavailableHints.length > 0
+      ? ` IMPORTANT: Current chassis does NOT support ${unavailableHints.join(" or ")}; never call or promise these actions.`
+      : "";
   return [
     {
       name: "get_looi_body_status",
       label: "查看底座状态",
       description:
-        "Read only the LOOI robot's own physical dock connection, docked status, battery/external power status, head pitch angle, built-in fill light brightness, and active motion vector. This says nothing about smart-home device availability; use list_home_devices for lamps and appliances.",
+        "Read only the LOOI/X5 robot's own physical chassis connection, hardwareCapabilities (headPitch/fillLight/mapBuilding), battery/external power status, and active motion vector. This says nothing about smart-home device availability; use list_home_devices for lamps and appliances.",
       parameters: obj({}),
       execute: async () => result(host.body.status()),
     },
@@ -35,27 +58,12 @@ export function createBodyTools(host: BodyToolsHost): AgentTool<any>[] {
       name: "control_looi_body",
       label: "控制底座动作",
       description:
-        "Control only the LOOI robot's own dock head pitch (head_up 85°, head_center 55°, head_down 25°, or head_set with head_degrees 25..85 where 25=down, 55=level, 85=up), bounded wheel movement (forward/backward/turn_left/turn_right or move with signed speed +1..127 forward / -1..-127 backward and turn +1..127 turn left / -1..-127 turn right), built-in fill light (light_on/light_off or light_set with brightness 0 off, 1..255 on), power readback (read_power), or stop. A BLE connection is required for these dock actions; docked status does not gate control. Cannot control household lamps or appliances: use list_home_devices and control_home_device, which do not require this BLE connection.",
+        `Control only the LOOI/X5 robot's own dock/chassis bounded wheel movement (forward/backward/turn_left/turn_right or move with signed speed +1..127 / turn +1..127), power readback (read_power), or stop${initialCaps.headPitch ? ", plus head pitch (head_up 85°, head_center 55°, head_down 25°, head_set 25..85)" : ""}${initialCaps.fillLight ? ", plus built-in fill light (light_on/light_off/light_set 0..255)" : ""}.${unavailableClause} Cannot control household lamps or appliances: use list_home_devices and control_home_device.`,
       parameters: obj({
-        action: oneOf([
-          "head_up",
-          "head_center",
-          "head_down",
-          "head_set",
-          "forward",
-          "backward",
-          "turn_left",
-          "turn_right",
-          "move",
-          "light_on",
-          "light_off",
-          "light_set",
-          "read_power",
-          "stop",
-        ]),
+        action: oneOf(allowedActions as [string, ...string[]]),
         duration_ms: opt(int({ minimum: 50, maximum: 1200 })),
-        head_degrees: opt(int({ minimum: 25, maximum: 85 })),
-        brightness: opt(int({ minimum: 0, maximum: 255 })),
+        ...(initialCaps.headPitch ? { head_degrees: opt(int({ minimum: 25, maximum: 85 })) } : {}),
+        ...(initialCaps.fillLight ? { brightness: opt(int({ minimum: 0, maximum: 255 })) } : {}),
         speed: opt(int({ minimum: -127, maximum: 127 })),
         turn: opt(int({ minimum: -127, maximum: 127 })),
       }),

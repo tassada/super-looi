@@ -759,18 +759,19 @@ export function createAppStore() {
     !oauthFlow().running;
   let homeLogin: MiotLoginFlow | undefined;
   const bodyConfiguration = signal<BodyConfiguration>({
-    mode: "real_ble",
+    mode: "x5_ws",
     savedDeviceId: "",
-    savedDeviceName: "LOOI 桌面底座",
+    savedDeviceName: "PetRobot X5",
     autoConnect: true,
     x5Host: "192.168.43.100",
     x5Port: 18095,
     x5Token: "",
   });
+  const bodyActiveTab = signal<"cockpit" | "places_persons" | "capabilities">("cockpit");
   const bodyStatus = signal<BodyStatusSnapshot>({
-    mode: "real_ble",
+    mode: "x5_ws",
     simulation: false,
-    permission: "undetermined",
+    permission: "granted",
     supervisorState: "disconnected",
     connected: false,
     isDocked: false,
@@ -781,8 +782,17 @@ export function createAppStore() {
     motion: { speed: 0, turn: 0 },
     headPose: "center",
     headDegrees: 55,
+    hardwareCapabilities: {
+      chassisDrive: true,
+      inPlaceSpin: true,
+      lateralStrafe: true,
+      headPitch: false,
+      fillLight: false,
+      mapBuilding: true,
+      mapSnapshot: true,
+    },
     deviceId: null,
-    deviceName: "LOOI 桌面底座",
+    deviceName: "PetRobot X5",
     autoConnect: true,
     scanning: false,
     scanCompleted: false,
@@ -3180,6 +3190,49 @@ export function createAppStore() {
         await syncHomeDashboard();
       }
     },
+    bodyActiveTab: () => bodyActiveTab(),
+    setBodyActiveTab(tab: "cockpit" | "places_persons" | "capabilities") {
+      bodyActiveTab.set(tab);
+    },
+    async requestX5Http<T = Record<string, unknown>>(
+      method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+      path: string,
+      payload?: Record<string, unknown>,
+    ): Promise<{ ok: boolean; status: number; data: T | null }> {
+      const cfg = bodyConfiguration();
+      const host = (cfg.x5Host || "192.168.43.100").trim();
+      const port = cfg.x5Port && cfg.x5Port > 0 ? cfg.x5Port : 18095;
+      const token = (cfg.x5Token || "").trim();
+      const url = `http://${host}:${port}${path.startsWith("/") ? path : `/${path}`}`;
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "X-Client-Id": "super-looi-deepanobot",
+        ...(token ? { "X-EBC-Token": token } : {}),
+        ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
+      };
+      try {
+        const res = await fetch(url, {
+          method,
+          headers,
+          ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+        });
+        if (res.status === 304) {
+          return { ok: true, status: 304, data: null };
+        }
+        const text = await res.text();
+        let data: T | null = null;
+        if (text.trim()) {
+          try {
+            data = JSON.parse(text) as T;
+          } catch {
+            data = null;
+          }
+        }
+        return { ok: res.ok, status: res.status, data };
+      } catch {
+        return { ok: false, status: 0, data: null };
+      }
+    },
     bodyConfiguration: () => bodyConfiguration(),
     bodyStatus: () => ({
       ...bodyStatus(),
@@ -3209,6 +3262,15 @@ export function createAppStore() {
             powerStatus: { batteryPercent: 100, externalPower: true },
             powerReading: false,
             motion: { speed: 0, turn: 0 },
+            hardwareCapabilities: {
+              chassisDrive: true,
+              inPlaceSpin: true,
+              lateralStrafe: false,
+              headPitch: true,
+              fillLight: true,
+              mapBuilding: false,
+              mapSnapshot: false,
+            },
             deviceId: merged.savedDeviceId || defaultCandidates[0].id,
             deviceName: merged.savedDeviceName || defaultCandidates[0].name,
             autoConnect: merged.autoConnect,
@@ -3219,6 +3281,8 @@ export function createAppStore() {
             error: null,
           }));
         } else {
+          const isX5 = merged.mode === "x5_ws";
+          const isBle = merged.mode === "real_ble";
           bodyStatus.update((prev) => ({
             ...prev,
             mode: merged.mode,
@@ -3230,6 +3294,15 @@ export function createAppStore() {
             powerStatus: null,
             powerReading: false,
             motion: { speed: 0, turn: 0 },
+            hardwareCapabilities: {
+              chassisDrive: isX5 || isBle,
+              inPlaceSpin: isX5 || isBle,
+              lateralStrafe: isX5,
+              headPitch: isBle,
+              fillLight: isBle,
+              mapBuilding: isX5,
+              mapSnapshot: isX5,
+            },
             autoConnect: merged.autoConnect,
             scanning: false,
             scanCompleted: false,

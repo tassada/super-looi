@@ -86,6 +86,89 @@ export interface BodyMotionVector {
   turn: number;
 }
 
+export interface BodyHardwareCapabilities {
+  chassisDrive: boolean;
+  inPlaceSpin: boolean;
+  lateralStrafe: boolean;
+  headPitch: boolean;
+  fillLight: boolean;
+  mapBuilding: boolean;
+  mapSnapshot: boolean;
+}
+
+export function defaultBodyHardwareCapabilities(
+  mode: BodyConnectionMode,
+): BodyHardwareCapabilities {
+  if (mode === "x5_ws") {
+    return {
+      chassisDrive: true,
+      inPlaceSpin: true,
+      lateralStrafe: true,
+      headPitch: false,
+      fillLight: false,
+      mapBuilding: true,
+      mapSnapshot: true,
+    };
+  }
+  if (mode === "real_ble" || mode === "simulation") {
+    return {
+      chassisDrive: true,
+      inPlaceSpin: true,
+      lateralStrafe: false,
+      headPitch: true,
+      fillLight: true,
+      mapBuilding: false,
+      mapSnapshot: false,
+    };
+  }
+  return {
+    chassisDrive: false,
+    inPlaceSpin: false,
+    lateralStrafe: false,
+    headPitch: false,
+    fillLight: false,
+    mapBuilding: false,
+    mapSnapshot: false,
+  };
+}
+
+export function resolveBodyHardwareCapabilities(
+  mode: BodyConnectionMode,
+  rawCapabilities?: Record<string, unknown> | null,
+): BodyHardwareCapabilities {
+  const base = defaultBodyHardwareCapabilities(mode);
+  if (mode !== "x5_ws" || !rawCapabilities || typeof rawCapabilities !== "object") {
+    return base;
+  }
+  const nested =
+    rawCapabilities.hardware_capabilities &&
+    typeof rawCapabilities.hardware_capabilities === "object"
+      ? (rawCapabilities.hardware_capabilities as Record<string, unknown>)
+      : null;
+  const pickBool = (
+    nestedKey: string,
+    legacyKey: string | null,
+    fallback: boolean,
+  ): boolean => {
+    if (nested && typeof nested[nestedKey] === "boolean") {
+      return nested[nestedKey] as boolean;
+    }
+    if (legacyKey && typeof rawCapabilities[legacyKey] === "boolean") {
+      return rawCapabilities[legacyKey] as boolean;
+    }
+    return fallback;
+  };
+  return {
+    chassisDrive: pickBool("chassis_drive", null, base.chassisDrive),
+    inPlaceSpin: pickBool("in_place_spin", "can_spin_in_place", base.inPlaceSpin),
+    lateralStrafe: pickBool("lateral_strafe", "can_strafe", base.lateralStrafe),
+    headPitch: pickBool("head_pitch", "has_head_gimbal", base.headPitch),
+    fillLight: pickBool("fill_light", "has_fill_light", base.fillLight),
+    mapBuilding: pickBool("map_building", null, base.mapBuilding),
+    mapSnapshot: pickBool("map_snapshot", null, base.mapSnapshot),
+  };
+}
+
 export interface BodyStatusSnapshot {
   mode: BodyConnectionMode;
   simulation: boolean;
@@ -100,6 +183,7 @@ export interface BodyStatusSnapshot {
   motion: BodyMotionVector;
   headPose: HeadPayloadKey | "custom";
   headDegrees: number;
+  hardwareCapabilities: BodyHardwareCapabilities;
   deviceId: string | null;
   deviceName: string;
   autoConnect: boolean;
@@ -661,9 +745,9 @@ function parseX5WsDeviceId(raw: string): { host: string; port: number } | null {
 
 export class BodyRuntime {
   private config: BodyConfiguration = {
-    mode: "real_ble",
+    mode: "x5_ws",
     savedDeviceId: "",
-    savedDeviceName: "LOOI 桌面底座",
+    savedDeviceName: "PetRobot X5",
     autoConnect: true,
     x5Host: X5_DEFAULT_HOST,
     x5Port: X5_DEFAULT_PORT,
@@ -674,6 +758,7 @@ export class BodyRuntime {
   private bleTransport: CrossPlatformBleTransport | null = null;
   private simTransport: SimulatedBleTransport | null = null;
   private x5Transport: X5WsTransport | null = null;
+  private x5Capabilities: Record<string, unknown> | null = null;
   private x5WsPath = "/ws/ebc/v1";
   private readonly discoveredX5 = new Map<string, X5DiscoveredRobot>();
   private readonly x5WebSocketFactory?: X5WebSocketFactory;
@@ -766,7 +851,7 @@ export class BodyRuntime {
         },
       ];
       this.scanCompleted = true;
-      if (this.config.autoConnect) {
+      if (this.config.autoConnect && this.config.savedDeviceId) {
         void this.connect({
           deviceId: this.candidates[0]!.id,
           deviceName: this.candidates[0]!.name,
@@ -1201,12 +1286,19 @@ export class BodyRuntime {
     if (mode === "x5_ws") {
       const host = (this.config.x5Host ?? X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST;
       const port = this.resolveX5Port();
+      this.x5Capabilities = null;
       const x5 = new X5WsTransport({
         host,
         port,
         wsPath: this.x5WsPath,
         apiToken: this.config.x5Token ?? "",
         webSocketFactory: this.x5WebSocketFactory,
+        onCalibrationReady: (info) => {
+          if (info.capabilities && typeof info.capabilities === "object") {
+            this.x5Capabilities = info.capabilities;
+            this.notifyStatusListeners();
+          }
+        },
         onProtocolAligned: (alignment) => {
           if (alignment.displayName) {
             this.connectedDeviceName = alignment.displayName;
@@ -1543,6 +1635,12 @@ export class BodyRuntime {
     return { ...this.config };
   }
 
+  public hardwareCapabilities(): BodyHardwareCapabilities {
+    const rawCaps =
+      this.x5Capabilities ?? this.x5Transport?.getCalibrationInfo().capabilities ?? null;
+    return resolveBodyHardwareCapabilities(this.config.mode, rawCaps);
+  }
+
   public status(): BodyStatusSnapshot {
     this.nativeAdapter?.pumpEvents();
     const snap = this.supervisor.getSnapshot();
@@ -1576,6 +1674,7 @@ export class BodyRuntime {
             : { speed: 0, turn: 0 },
       headPose: snap.headPose,
       headDegrees: snap.headDegrees,
+      hardwareCapabilities: this.hardwareCapabilities(),
       deviceId: connected ? this.connectedDeviceId : (this.config.savedDeviceId || null),
       deviceName: this.connectedDeviceName || this.config.savedDeviceName || "LOOI 桌面底座",
       autoConnect: this.config.autoConnect,
@@ -2281,6 +2380,18 @@ export class BodyRuntime {
     }
 
     const isHeadAction = action === "head_set" || action === "head_up" || action === "head_center" || action === "head_down";
+    const isLightAction = action === "light_on" || action === "light_off" || action === "light_set";
+    const hwCaps = this.hardwareCapabilities();
+    if (isHeadAction && !hwCaps.headPitch) {
+      return this.buildReceipt(action, "rejected", recordedAt, {
+        reason: "HARDWARE_CAPABILITY_UNSUPPORTED: 当前底盘不支持抬头/俯仰控制",
+      });
+    }
+    if (isLightAction && !hwCaps.fillLight) {
+      return this.buildReceipt(action, "rejected", recordedAt, {
+        reason: "HARDWARE_CAPABILITY_UNSUPPORTED: 当前底盘无补光灯硬件",
+      });
+    }
     const degrees = isHeadAction
       ? action === "head_set" ? input.headDegrees
         : action === "head_up" ? HEAD_POSE_DEGREES.up

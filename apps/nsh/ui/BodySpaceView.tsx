@@ -2,25 +2,20 @@ import { t } from "../i18n";
 import { cleanup, computed, effect, signal, Text, View, Scroll, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
+import type {
+  DeepanoBotSpeedGear,
+  EbcMapSnapshotResponse,
+  EbcMapStatus,
+  EbcPersonEntry,
+  EbcPlaceEntry,
+} from "../plugins/petrobot-x5/contracts";
 import {
   HorizontalValueSlider,
   SteplessWheel,
   SwitchRow,
   VerticalPitchSlider,
 } from "./Controls";
-
-function DockMiniIcon() {
-  return (
-    <View class="w-12 h-12 rounded-2xl border border-border bg-muted items-center justify-center gap-0.5">
-      <View class="w-6 h-4 rounded-sm border border-foreground bg-card flex-row items-center justify-center gap-1">
-        <View class="w-1 h-1 rounded-full bg-foreground" />
-        <View class="w-1 h-1 rounded-full bg-foreground" />
-      </View>
-      <View class="w-1.5 h-1 bg-foreground" />
-      <View class="w-7 h-2 rounded-full bg-foreground" />
-    </View>
-  );
-}
+import { VslamMapCanvas } from "./VslamMapCanvas";
 
 function SignalBars(props: { rssi: number | null }) {
   const level = () => {
@@ -71,16 +66,70 @@ function BatteryIcon(props: { percent: number | null; externalPower: boolean }) 
   );
 }
 
+const QUICK_MODES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+  { id: "COMPANION_INTERACT", label: "伴侣" },
+  { id: "AUTO_EXPLORE", label: "探索" },
+  { id: "MANUAL_MAP", label: "手动" },
+  { id: "PATROL_NAV", label: "巡航" },
+  { id: "IDLE", label: "待机" },
+];
+
+const SPEED_GEARS: ReadonlyArray<{
+  readonly id: DeepanoBotSpeedGear;
+  readonly label: string;
+  readonly desc: string;
+}> = [
+  { id: "gentle", label: "温柔", desc: "45%" },
+  { id: "standard", label: "标准", desc: "65%" },
+  { id: "agile", label: "敏捷", desc: "85%" },
+  { id: "high", label: "高速", desc: "1.0m/s" },
+];
+
 export function BodySpaceView(props: {
   store: ReturnType<typeof createAppStore>;
 }) {
   const status = () => props.store.bodyStatus();
   const config = () => props.store.bodyConfiguration();
+  const activeTab = () => props.store.bodyActiveTab();
   const isSimulation = () => status().mode === "simulation";
   const isX5Ws = () => status().mode === "x5_ws";
+  const hwCaps = () =>
+    status().hardwareCapabilities ?? {
+      chassisDrive: true,
+      inPlaceSpin: true,
+      lateralStrafe: isX5Ws(),
+      headPitch: !isX5Ws(),
+      fillLight: !isX5Ws(),
+      mapBuilding: isX5Ws(),
+      mapSnapshot: isX5Ws(),
+    };
+
   const x5HostDraft = signal(config().x5Host || "192.168.43.100");
   const x5PortDraft = signal(String(config().x5Port || 18095));
   const x5TokenDraft = signal(config().x5Token || "");
+
+  // Tab 1 Cockpit HUD & Map states
+  const hudExpanded = signal(true);
+  const tapToGoMode = signal(false);
+  const mapZoom = signal(1);
+  const mapSnapshot = signal<EbcMapSnapshotResponse | null>(null);
+  const mapStatus = signal<EbcMapStatus | null>(null);
+  const activeSpeedGear = signal<DeepanoBotSpeedGear>("high");
+  const mgmtBanner = signal<string | null>(null);
+  const mgmtBusy = signal(false);
+  const resetConfirmOpen = signal(false);
+  const markPlaceOpen = signal(false);
+  const markPlaceName = signal("");
+
+  // Tab 2 Places & Persons states
+  const placesList = signal<EbcPlaceEntry[]>([]);
+  const personsList = signal<EbcPersonEntry[]>([]);
+  const newPlaceName = signal("");
+  const newPersonName = signal("");
+
+  // Tab 3 Advanced collapsed toggles
+  const manualConnectOpen = signal(false);
+  const devTransportOpen = signal(false);
 
   effect(() => {
     const cfg = config();
@@ -92,26 +141,9 @@ export function BodySpaceView(props: {
     }
   });
 
-  const connectX5Ws = async () => {
-    const host = x5HostDraft().trim() || "192.168.43.100";
-    const parsedPort = Number.parseInt(x5PortDraft().trim(), 10);
-    const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 18095;
-    const token = x5TokenDraft().trim();
-    x5HostDraft.set(host);
-    x5PortDraft.set(String(port));
-    await props.store.configureBody({
-      mode: "x5_ws",
-      x5Host: host,
-      x5Port: port,
-      x5Token: token,
-    });
-    await props.store.connectBodyDevice({
-      deviceId: `x5-ws://${host}:${port}`,
-      deviceName: `PetRobot X5 (${host})`,
-    });
-  };
   const canControlMotion = () => status().connected && !status().connecting;
-  const canControlLight = () => status().connected && !status().connecting;
+  const canControlHead = () => canControlMotion() && hwCaps().headPitch;
+  const canControlLight = () => status().connected && !status().connecting && hwCaps().fillLight;
   const connectionBusy = () => status().scanning || status().connecting;
 
   const headDraft = signal<number | null>(null);
@@ -132,6 +164,265 @@ export function BodySpaceView(props: {
   let requestedLight: LightRequest | null = null;
   let lightWrite: Promise<void> | null = null;
   let lightRevision = 0;
+
+  const showMgmtBanner = (msg: string) => {
+    mgmtBanner.set(msg);
+  };
+
+  // X5 Management API helpers
+  const refreshMapStatusAndPolicy = async () => {
+    if (!isX5Ws() || !status().connected) return;
+    const [msRes, polRes] = await Promise.all([
+      props.store.requestX5Http<EbcMapStatus>("GET", "/api/mgmt/v1/map/status"),
+      props.store.requestX5Http<{ policy?: { speed_gear?: string } }>("GET", "/api/mgmt/v1/policy"),
+    ]);
+    if (msRes.ok && msRes.data) {
+      mapStatus.set(msRes.data);
+    }
+    const gear = polRes.data?.policy?.speed_gear;
+    if (gear === "gentle" || gear === "standard" || gear === "agile" || gear === "high") {
+      activeSpeedGear.set(gear);
+    }
+  };
+
+  const refreshPlacesAndPersons = async () => {
+    if (!isX5Ws() || !status().connected) return;
+    const [pRes, uRes] = await Promise.all([
+      props.store.requestX5Http<{ places?: EbcPlaceEntry[] }>("GET", "/api/mgmt/v1/places"),
+      props.store.requestX5Http<{ persons?: EbcPersonEntry[] }>("GET", "/api/mgmt/v1/persons"),
+    ]);
+    if (pRes.ok && Array.isArray(pRes.data?.places)) {
+      placesList.set(pRes.data!.places!);
+    }
+    if (uRes.ok && Array.isArray(uRes.data?.persons)) {
+      personsList.set(uRes.data!.persons!);
+    }
+  };
+
+  const switchRobotMode = async (mode: string) => {
+    if (!isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.requestX5Http<{ ok?: boolean; active_mode?: string; error?: string }>(
+        "POST",
+        "/api/mgmt/v1/map/mode",
+        { mode },
+      );
+      if (res.ok && res.data?.ok !== false) {
+        showMgmtBanner(`已切换至 ${mode}`);
+        await refreshMapStatusAndPolicy();
+      } else {
+        showMgmtBanner(res.data?.error || `模式切换失败 (${res.status})`);
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const confirmResetMap = async () => {
+    if (!isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    resetConfirmOpen.set(false);
+    try {
+      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
+        "POST",
+        "/api/mgmt/v1/map/reset",
+        { confirm: "RESET_MAP" },
+      );
+      if (res.ok && res.data?.ok !== false) {
+        mapSnapshot.set(null);
+        showMgmtBanner("地图已重置，可开始自动探索或手动遥控建图");
+        await refreshMapStatusAndPolicy();
+      } else {
+        showMgmtBanner(res.data?.error || `重置地图失败 (${res.status})`);
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const saveCurrentPosePlace = async (rawName: string) => {
+    const name = rawName.trim();
+    if (!name || !isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
+        "POST",
+        "/api/mgmt/v1/places",
+        { name, use_current_pose: true },
+      );
+      if (res.ok && res.data?.ok !== false) {
+        markPlaceName.set("");
+        newPlaceName.set("");
+        markPlaceOpen.set(false);
+        showMgmtBanner(`已标记地点「${name}」`);
+        await refreshPlacesAndPersons();
+      } else {
+        showMgmtBanner(res.data?.error || `保存地点失败 (${res.status})`);
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const navigateToPlace = async (placeName: string) => {
+    if (!isX5Ws() || !status().connected) return;
+    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
+      "POST",
+      "/api/ebc/v1/intent",
+      { intent: "goto", place_name: placeName },
+    );
+    showMgmtBanner(
+      res.ok && res.data?.accepted !== false
+        ? `正在前往「${placeName}」`
+        : res.data?.reason || `导航指令未受理 (${res.status})`,
+    );
+  };
+
+  const navigateToWorldXY = async (x: number, y: number) => {
+    if (!isX5Ws() || !status().connected) return;
+    tapToGoMode.set(false);
+    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
+      "POST",
+      "/api/ebc/v1/intent",
+      { intent: "goto_xy", x, y },
+    );
+    showMgmtBanner(
+      res.ok && res.data?.accepted !== false
+        ? `已下发目标点 (${x.toFixed(2)}, ${y.toFixed(2)})`
+        : res.data?.reason || `目标点导航未受理 (${res.status})`,
+    );
+  };
+
+  const deletePlace = async (placeName: string) => {
+    if (!isX5Ws() || !status().connected) return;
+    await props.store.requestX5Http("DELETE", `/api/mgmt/v1/places/${encodeURIComponent(placeName)}`);
+    await refreshPlacesAndPersons();
+  };
+
+  const enrollPerson = async () => {
+    const displayName = newPersonName().trim();
+    if (!displayName || !isX5Ws() || !status().connected) return;
+    mgmtBusy.set(true);
+    try {
+      const res = await props.store.requestX5Http<{ ok?: boolean; error?: string }>(
+        "POST",
+        "/api/mgmt/v1/persons/enroll",
+        { display_name: displayName },
+      );
+      if (res.ok && res.data?.ok !== false) {
+        newPersonName.set("");
+        showMgmtBanner(`已发起人员登记「${displayName}」`);
+        await refreshPlacesAndPersons();
+      } else {
+        showMgmtBanner(res.data?.error || `登记人员失败 (${res.status})`);
+      }
+    } finally {
+      mgmtBusy.set(false);
+    }
+  };
+
+  const followPerson = async (person: EbcPersonEntry) => {
+    if (!isX5Ws() || !status().connected) return;
+    const res = await props.store.requestX5Http<{ accepted?: boolean; reason?: string }>(
+      "POST",
+      "/api/ebc/v1/intent",
+      { intent: "follow_person", person_id: person.id },
+    );
+    showMgmtBanner(
+      res.ok && res.data?.accepted !== false
+        ? `开始跟随「${person.name || person.id}」`
+        : res.data?.reason || "跟随指令未受理",
+    );
+  };
+
+  const deletePerson = async (personId: string) => {
+    if (!isX5Ws() || !status().connected) return;
+    await props.store.requestX5Http("DELETE", `/api/mgmt/v1/persons/${encodeURIComponent(personId)}`);
+    await refreshPlacesAndPersons();
+  };
+
+  const setSpeedGear = async (gear: DeepanoBotSpeedGear) => {
+    activeSpeedGear.set(gear);
+    if (!isX5Ws() || !status().connected) return;
+    const res = await props.store.requestX5Http<{ ok?: boolean }>("PUT", "/api/mgmt/v1/policy", {
+      speed_gear: gear,
+    });
+    if (res.ok) {
+      showMgmtBanner(`速度档位已设为 ${gear}`);
+    }
+  };
+
+  const connectX5Ws = async () => {
+    const host = x5HostDraft().trim() || "192.168.43.100";
+    const parsedPort = Number.parseInt(x5PortDraft().trim(), 10);
+    const port =
+      Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 18095;
+    const token = x5TokenDraft().trim();
+    x5HostDraft.set(host);
+    x5PortDraft.set(String(port));
+    await props.store.configureBody({
+      mode: "x5_ws",
+      x5Host: host,
+      x5Port: port,
+      x5Token: token,
+    });
+    await props.store.connectBodyDevice({
+      deviceId: `x5-ws://${host}:${port}`,
+      deviceName: `PetRobot X5 (${host})`,
+    });
+  };
+
+  // Lifecycle & VSLAM Map Snapshot 1.2 Hz Polling (strictly stops when inactive)
+  const pageActive = computed(() => props.store.activeSpace() === "body");
+  const cockpitMapActive = computed(
+    () => pageActive() && activeTab() === "cockpit" && isX5Ws() && status().connected,
+  );
+
+  effect(() => {
+    if (!cockpitMapActive()) return;
+    let disposed = false;
+    let inFlight = false;
+    let lastCrc = "";
+
+    const pollOnce = async () => {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      try {
+        const qs = lastCrc
+          ? `/api/mgmt/v1/map/snapshot?format=json&max_dim=512&since_crc=${encodeURIComponent(lastCrc)}`
+          : "/api/mgmt/v1/map/snapshot?format=json&max_dim=512";
+        const res = await props.store.requestX5Http<EbcMapSnapshotResponse>("GET", qs);
+        if (disposed) return;
+        if (res.status === 304) return;
+        if (res.ok && res.data) {
+          if (res.data.crc32) lastCrc = res.data.crc32;
+          mapSnapshot.set(res.data);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void refreshMapStatusAndPolicy();
+    void pollOnce();
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 850);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  });
+
+  effect(() => {
+    if (pageActive() && activeTab() === "places_persons" && isX5Ws() && status().connected) {
+      void refreshPlacesAndPersons();
+    }
+    if (pageActive() && activeTab() === "capabilities" && isX5Ws() && status().connected) {
+      void refreshMapStatusAndPolicy();
+    }
+  });
 
   effect(() => {
     const reported = status().lightBrightness;
@@ -168,7 +459,7 @@ export function BodySpaceView(props: {
     lightDraft.set(null);
     void props.store.stopBody();
   };
-  const pageActive = computed(() => props.store.activeSpace() === "body");
+
   effect(() => {
     if (!pageActive()) stopControls();
   });
@@ -196,6 +487,7 @@ export function BodySpaceView(props: {
   };
 
   const requestHead = (degrees: number) => {
+    if (!canControlHead()) return Promise.resolve();
     ++headRevision;
     headDraft.set(degrees);
     requestedHead = degrees;
@@ -203,6 +495,7 @@ export function BodySpaceView(props: {
   };
 
   const setHeadPreset = (action: "head_up" | "head_center" | "head_down") => {
+    if (!canControlHead()) return;
     const revision = ++headRevision;
     requestedHead = action;
     headDraft.set(action === "head_up" ? 85 : action === "head_down" ? 25 : 55);
@@ -237,7 +530,7 @@ export function BodySpaceView(props: {
   };
 
   const effectiveLightBytes = () => {
-    if (!status().connected) return 0;
+    if (!status().connected || !hwCaps().fillLight) return 0;
     const draft = lightDraft();
     if (draft !== null) return draft;
     if (!status().lightOn) return 0;
@@ -245,9 +538,7 @@ export function BodySpaceView(props: {
   };
 
   const effectiveLightOn = () => effectiveLightBytes() > 0;
-
-  const effectiveLightPercent = () =>
-    Math.round((effectiveLightBytes() / 255) * 100);
+  const effectiveLightPercent = () => Math.round((effectiveLightBytes() / 255) * 100);
 
   const percentToLightByte = (percent: number): number => {
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
@@ -256,25 +547,23 @@ export function BodySpaceView(props: {
   };
 
   const requestLightPercent = (percent: number) => {
+    if (!canControlLight()) return Promise.resolve();
     ++lightRevision;
     const byte = percentToLightByte(percent);
-    if (byte > 0) {
-      lastNonZeroBrightness.set(byte);
-    }
+    if (byte > 0) lastNonZeroBrightness.set(byte);
     lightDraft.set(byte);
-    requestedLight = { kind: "set", brightness: byte };
+    requestedLight = byte === 0 ? { kind: "off" } : { kind: "set", brightness: byte };
     return flushLight();
   };
 
   const toggleLight = () => {
+    if (!canControlLight()) return;
     const revision = ++lightRevision;
     if (effectiveLightOn()) {
-      const current = effectiveLightBytes();
-      if (current > 0) lastNonZeroBrightness.set(current);
       lightDraft.set(0);
       requestedLight = { kind: "off" };
     } else {
-      const target = lastNonZeroBrightness() > 0 ? lastNonZeroBrightness() : 128;
+      const target = Math.max(1, Math.min(255, lastNonZeroBrightness() || 128));
       lightDraft.set(target);
       requestedLight = { kind: "on", brightness: target };
     }
@@ -283,293 +572,651 @@ export function BodySpaceView(props: {
     });
   };
 
+  const formatSigned = (value: number) => {
+    const rounded = Math.round(value);
+    if (rounded > 0) return `+${rounded}`;
+    return `${rounded}`;
+  };
+
+  const activeVector = () => wheelDraft() ?? status().motion;
   const wheelVectorLabel = () => {
-    const vec = wheelDraft() ?? status().motion;
-    if (vec.speed === 0 && vec.turn === 0) {
-      return t("wheelVectorIdle");
-    }
-    const fmt = (n: number) => (n > 0 ? `+${n}` : String(n));
-    return t("wheelVectorLive", { speed: fmt(vec.speed), turn: fmt(vec.turn) });
+    const vec = activeVector();
+    if (vec.speed === 0 && vec.turn === 0) return t("wheelVectorIdle");
+    return t("wheelVectorLive", {
+      speed: formatSigned(vec.speed),
+      turn: formatSigned(vec.turn),
+    });
   };
 
-  const otherCandidates = () => {
-    const currentId = status().deviceId;
-    return status().candidates.filter((c) => !status().connected || c.id !== currentId);
+  const statusLabel = () => {
+    const s = status();
+    if (s.connecting) return t("connectingDock");
+    if (s.connected) return s.isDocked ? t("dockedReady") : t("connectedPlaceOnDock");
+    return t("disconnectedDock");
   };
 
-  const renderStatusPill = () => {
-    if (status().connecting) {
-      return (
-        <View testID="body-status-pill" class="self-start flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted border border-warning">
-          <View class="w-2 h-2 rounded-full bg-warning" />
-          <Text class="text-warning text-xs font-medium">{t("connectingDock")}</Text>
-        </View>
-      );
+  const statusDotClass = () => {
+    const s = status();
+    if (s.connecting) return "w-2 h-2 rounded-full bg-warning";
+    if (s.connected) {
+      return s.isDocked ? "w-2 h-2 rounded-full bg-verified" : "w-2 h-2 rounded-full bg-warning";
     }
-    if (status().connected && status().isDocked) {
-      return (
-        <View
-          testID="body-status-pill"
-          class="self-start flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-live-active-bg border border-verified"
-        >
-          <View class="w-2 h-2 rounded-full bg-verified" />
-          <Text class="text-verified text-xs font-semibold">{t("dockedReady")}</Text>
-        </View>
-      );
-    }
-    if (status().connected && !status().isDocked) {
-      return (
-        <View
-          testID="body-status-pill"
-          class="self-start flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted border border-warning"
-        >
-          <View class="w-2 h-2 rounded-full bg-warning" />
-          <Text class="text-warning text-xs font-semibold">
-            {t("connectedPlaceOnDock")}
-          </Text>
-        </View>
-      );
-    }
-    if (status().scanning) {
-      return (
-        <View
-          testID="body-status-pill"
-          class="self-start flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted border border-border"
-        >
-          <View class="w-2 h-2 rounded-full bg-warning" />
-          <Text class="text-muted-foreground text-xs font-medium">
-            {t("scanningNearbyDocks")}
-          </Text>
-        </View>
-      );
-    }
-    return (
+    return "w-2 h-2 rounded-full bg-muted-foreground";
+  };
+
+  const currentMode = () => mapStatus()?.active_mode || "COMPANION_INTERACT";
+  const isMappingMode = () => {
+    const m = currentMode().toUpperCase();
+    return m === "AUTO_EXPLORE" || m === "MANUAL_MAP" || m.includes("EXPLORE");
+  };
+  const isEmptyMap = () => {
+    const snap = mapSnapshot();
+    if (snap && typeof snap.is_empty_map === "boolean") return snap.is_empty_map;
+    const ms = mapStatus();
+    if (ms && typeof ms.is_empty_map === "boolean") return ms.is_empty_map;
+    return isX5Ws() && status().connected && !snap?.has_map;
+  };
+  const mapNodesCount = () =>
+    mapSnapshot()?.map_nodes_count ?? mapStatus()?.map_nodes_count ?? 0;
+
+  const wide = () => windowSize().width >= 600;
+  const hudWidth = () => {
+    const w = windowSize().width;
+    if (w >= 900) return Math.min(390, Math.round(w * 0.40));
+    if (w >= 600) return Math.min(340, Math.round(w * 0.42));
+    return Math.max(260, w - 24);
+  };
+  const cockpitWheelSize = () => (wide() ? 116 : 112);
+
+  // =========================================================================
+  // Tab 1: Cockpit & Map (100% Full-Canvas VSLAM Map + Translucent Floating HUD)
+  // =========================================================================
+  const renderCockpitTab = () => (
+    <View class="relative flex-1 min-h-0 rounded-2xl overflow-hidden border border-border bg-stage-bg">
+      {/* 1. Full-Bleed VSLAM 2D Map Underlay */}
+      <VslamMapCanvas
+        snapshot={() => mapSnapshot()}
+        connected={() => status().connected}
+        isX5Mode={isX5Ws}
+        tapToGoMode={() => tapToGoMode()}
+        zoomScale={() => mapZoom()}
+        onTapWorld={(x, y) => void navigateToWorldXY(x, y)}
+        onPressPlace={(place) => void navigateToPlace(place.name)}
+      />
+
+      {/* 2. Top-Left Floating Status & Empty-Map Onboarding Card */}
       <View
-        testID="body-status-pill"
-        class="self-start flex-row items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted border border-border"
+        class="absolute top-2.5 left-2.5 gap-2"
+        style={{ maxWidth: wide() ? 320 : 250, pointerEvents: "box-none" }}
       >
-        <View class="w-2 h-2 rounded-full bg-subtle-text" />
-        <Text class="text-muted-foreground text-xs font-medium">
-          {t("disconnectedDock")}
-        </Text>
-      </View>
-    );
-  };
-
-  const renderLeftCard = () => (
-    <View class="rounded-2xl border border-border bg-card p-3 gap-2">
-      {/* Top Hero Row */}
-      <View class="flex-row items-center gap-3">
-        <DockMiniIcon />
-        <View class="flex-1 min-w-0 gap-1">
-          <Text
-            testID="body-device-title"
-            class="text-foreground text-lg font-bold"
-            style={{ numberOfLines: 1 }}
-          >
-            {status().deviceName || t("looiDesktopDock")}
-          </Text>
-          {renderStatusPill()}
-        </View>
-      </View>
-
-      {/* Connected Dock Power & External Supply Bar */}
-      <If when={status().connected}>
         <View
-          testID="body-power-row"
-          class="min-h-11 rounded-xl bg-muted border border-border px-3 py-1 flex-row items-center justify-between gap-2"
+          class="rounded-2xl bg-glass-bg border border-stage-pill-border px-3 py-2 gap-1"
+          style={{ pointerEvents: "auto" }}
         >
-          <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <BatteryIcon
-              percent={status().powerStatus?.batteryPercent ?? null}
-              externalPower={Boolean(status().powerStatus?.externalPower)}
-            />
-            <Text
-              testID="body-power-percent"
-              class="text-foreground text-sm font-semibold"
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {status().powerStatus
-                ? `${status().powerStatus!.batteryPercent}%`
-                : "—"}
-            </Text>
-            <Text
-              testID="body-power-source"
-              class={
-                status().powerStatus?.externalPower
-                  ? "text-verified text-xs font-medium flex-1"
-                  : "text-muted-foreground text-xs font-medium flex-1"
-              }
-              style={{ numberOfLines: 1 }}
-            >
-              {status().powerStatus
-                ? status().powerStatus!.externalPower
-                  ? t("externalPowerTag")
-                  : t("batteryPowerTag")
-                : status().powerReading
-                  ? t("readingPower")
-                  : t("powerUnread")}
-            </Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+              <View class={statusDotClass()} />
+              <Text
+                class="text-stage-fg text-xs font-semibold flex-1"
+                style={{ numberOfLines: 1 }}
+              >
+                {status().deviceName}
+              </Text>
+            </View>
+            <If when={status().powerStatus !== null}>
+              <View class="flex-row items-center gap-1">
+                <BatteryIcon
+                  percent={status().powerStatus?.batteryPercent ?? null}
+                  externalPower={status().powerStatus?.externalPower ?? false}
+                />
+                <Text
+                  class="text-stage-fg text-[11px] font-semibold"
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
+                  {`${status().powerStatus?.batteryPercent ?? 0}%`}
+                </Text>
+              </View>
+            </If>
           </View>
-          <Button
-            testID="body-power-refresh"
-            accessibilityLabel={t("refreshPower")}
-            disabled={status().powerReading}
-            onPress={() => void props.store.refreshBodyPower()}
-            class="min-h-11 px-3 rounded-lg border border-border bg-card items-center justify-center active:opacity-75 disabled:opacity-40"
-          >
-            <Text class="text-foreground text-xs font-medium">
-              {status().powerReading ? t("readingPower") : t("refreshPower")}
+          <View class="flex-row items-center gap-2">
+            <Text class="text-stage-pill-muted text-[11px]" style={{ numberOfLines: 1 }}>
+              {`${statusLabel()} · ${currentMode()}`}
             </Text>
-          </Button>
+            <If when={isX5Ws() && status().connected}>
+              <Text
+                class="text-stage-pill-muted text-[11px]"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {`· 节点 ${mapNodesCount()}`}
+              </Text>
+            </If>
+          </View>
         </View>
-      </If>
 
-      {/* Recessed Toggle Row */}
-      <If
-        when={isSimulation()}
-        else={
-          <SwitchRow
-            label={t("connectSavedOnLaunch")}
-            testID="body-auto-reconnect-switch"
-            checked={config().autoConnect}
-            onChange={(next) =>
-              void props.store.configureBody({ autoConnect: next })
-            }
-          />
-        }
-      >
-        <SwitchRow
-          label={t("simulatePlaceOnDock")}
-          testID="body-sim-dock-switch"
-          checked={status().isDocked}
-          disabled={!status().connected}
-          onChange={(next) => props.store.setSimulatedDock(next)}
-        />
-      </If>
-
-      <If when={!isSimulation() && !connectionBusy() && status().error}>
-        <Text testID="body-connection-error" class="text-warning text-xs">
-          {status().error}
-        </Text>
-      </If>
-
-      {/* X5 Direct WebSocket Connection Form */}
-      <If when={isX5Ws()}>
-        <View class="border-t border-border pt-2 gap-2">
-          <Text class="text-muted-foreground text-xs">
-            {t("x5WsHint")}
-          </Text>
-          <Button
-            testID="body-x5-scan-btn"
-            disabled={status().scanning || status().connecting}
-            onPress={() => void props.store.scanBodyDevices(5000)}
-            class="min-h-11 w-full rounded-xl border border-border bg-muted items-center justify-center active:opacity-75 disabled:opacity-40"
+        {/* Empty-Map Onboarding Banner */}
+        <If when={isX5Ws() && status().connected && isEmptyMap() && !isMappingMode()}>
+          <View
+            testID="body-empty-map-banner"
+            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-3 gap-2"
+            style={{ pointerEvents: "auto" }}
           >
-            <Text class="text-foreground text-sm font-medium">
-              {status().scanning ? t("scanningNearbyDocks") : t("x5ScanBtn")}
+            <Text class="text-stage-fg text-xs font-semibold">{t("emptyMapTitle")}</Text>
+            <Text class="text-stage-pill-muted text-[11px]">{t("emptyMapHint")}</Text>
+            <View class="flex-row items-center gap-2">
+              <Button
+                testID="body-start-auto-explore"
+                disabled={mgmtBusy()}
+                onPress={() => void switchRobotMode("AUTO_EXPLORE")}
+                class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-primary-foreground text-[11px] font-semibold">
+                  {t("startAutoMapping")}
+                </Text>
+              </Button>
+              <Button
+                testID="body-start-manual-map"
+                disabled={mgmtBusy()}
+                onPress={() => void switchRobotMode("MANUAL_MAP")}
+                class="flex-1 min-h-9 px-2.5 rounded-xl bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-stage-fg text-[11px] font-semibold">
+                  {t("startManualMapping")}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        </If>
+
+        {/* Active Mapping Banner */}
+        <If when={isX5Ws() && status().connected && isMappingMode()}>
+          <View
+            testID="body-active-mapping-banner"
+            class="rounded-2xl bg-glass-bg border border-warning px-3 py-2 flex-row items-center justify-between gap-2"
+            style={{ pointerEvents: "auto" }}
+          >
+            <Text class="text-stage-fg text-[11px] font-semibold flex-1">
+              {`正在建图 (${currentMode()})`}
             </Text>
-          </Button>
-          <View class="flex-row gap-2">
-            <View class="flex-1 gap-1">
-              <Text class="text-muted-foreground text-xs font-medium">{t("x5HostLabel")}</Text>
-              <Input
-                testID="body-x5-host-input"
-                value={x5HostDraft()}
-                placeholder="192.168.2.37"
-                onChange={(e) => x5HostDraft.set(e.value)}
-                class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
-              />
-            </View>
-            <View class="w-24 gap-1">
-              <Text class="text-muted-foreground text-xs font-medium">{t("x5PortLabel")}</Text>
-              <Input
-                testID="body-x5-port-input"
-                value={x5PortDraft()}
-                placeholder="18095"
-                onChange={(e) => x5PortDraft.set(e.value)}
-                class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
-              />
-            </View>
-          </View>
-          <View class="gap-1">
-            <Text class="text-muted-foreground text-xs font-medium">{t("x5TokenLabel")}</Text>
-            <Input
-              testID="body-x5-token-input"
-              value={x5TokenDraft()}
-              placeholder=""
-              onChange={(e) => x5TokenDraft.set(e.value)}
-              class="min-h-11 rounded-xl border border-border bg-muted px-3 text-foreground text-sm"
-            />
-          </View>
-          <If when={!status().connected && !status().connecting}>
             <Button
-              testID="body-x5-connect-btn"
-              onPress={() => void connectX5Ws()}
-              class="min-h-11 w-full rounded-xl bg-primary items-center justify-center active:opacity-75"
+              testID="body-stop-mapping-btn"
+              disabled={mgmtBusy()}
+              onPress={() => void switchRobotMode("COMPANION_INTERACT")}
+              class="min-h-8 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
             >
-              <Text class="text-primary-foreground text-sm font-semibold">
-                {t("x5ConnectBtn")}
+              <Text class="text-primary-foreground text-[11px] font-semibold">
+                {t("stopMappingAndSave")}
               </Text>
             </Button>
-          </If>
-        </View>
-      </If>
+          </View>
+        </If>
 
-      {/* Other Available Docks / Discovered X5 Section */}
-      <View class="border-t border-border pt-1.5 gap-1">
-        <Text class="text-muted-foreground text-xs font-medium">
-          {isX5Ws()
-            ? t("x5NearbyRobots")
-            : status().connected
-              ? t("otherAvailableDocks")
-              : t("nearbyDocks")}
-        </Text>
+        <If when={mgmtBanner() !== null}>
+          <View
+            class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
+            style={{ pointerEvents: "auto" }}
+          >
+            <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
+              {mgmtBanner() ?? ""}
+            </Text>
+            <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
+              <Text class="text-stage-pill-muted text-[11px]">×</Text>
+            </Button>
+          </View>
+        </If>
+      </View>
+
+      {/* 3. Bottom-Left Floating Translucent Map Toolbar */}
+      <View
+        class="absolute bottom-2.5 left-2.5 gap-2"
+        style={{ pointerEvents: "box-none" }}
+      >
+        <If when={markPlaceOpen()}>
+          <View
+            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 flex-row items-center gap-2"
+            style={{ width: 250, pointerEvents: "auto" }}
+          >
+            <Input
+              testID="body-mark-place-input"
+              value={markPlaceName()}
+              onChange={(e) => markPlaceName.set(e.value)}
+              placeholder="输入地点名，如 客厅"
+              class="flex-1 h-9 rounded-lg border border-stage-pill-border bg-stage-bg px-2.5 text-stage-fg text-xs"
+            />
+            <Button
+              testID="body-mark-place-save"
+              disabled={mgmtBusy() || !markPlaceName().trim()}
+              onPress={() => void saveCurrentPosePlace(markPlaceName())}
+              class="h-9 px-2.5 rounded-lg bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+            >
+              <Text class="text-primary-foreground text-xs font-semibold">保存</Text>
+            </Button>
+          </View>
+        </If>
+
+        <If when={resetConfirmOpen()}>
+          <View
+            testID="body-reset-map-confirm"
+            class="rounded-2xl bg-glass-bg border border-destructive p-3 gap-2"
+            style={{ width: 268, pointerEvents: "auto" }}
+          >
+            <Text class="text-stage-fg text-xs font-semibold">{t("resetMapConfirmTitle")}</Text>
+            <Text class="text-stage-pill-muted text-[11px]">{t("resetMapConfirmDesc")}</Text>
+            <View class="flex-row items-center gap-2">
+              <Button
+                onPress={() => resetConfirmOpen.set(false)}
+                class="flex-1 h-8 rounded-lg bg-stage-tile border border-stage-pill-border items-center justify-center"
+              >
+                <Text class="text-stage-fg text-xs">取消</Text>
+              </Button>
+              <Button
+                testID="body-reset-map-confirm-btn"
+                disabled={mgmtBusy()}
+                onPress={() => void confirmResetMap()}
+                class="flex-1 h-8 rounded-lg bg-destructive items-center justify-center"
+              >
+                <Text class="text-destructive-foreground text-xs font-semibold">确认重置</Text>
+              </Button>
+            </View>
+          </View>
+        </If>
+
+        <If when={isX5Ws()}>
+          <View
+            class="flex-row items-center gap-1.5 rounded-full bg-glass-bg border border-stage-pill-border p-1"
+            style={{ pointerEvents: "auto" }}
+          >
+            <Button
+              testID="body-map-center-btn"
+              onPress={() => mapZoom.set(1)}
+              class="h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75"
+            >
+              <Text class="text-stage-fg text-[11px] font-medium">{t("centerMap")}</Text>
+            </Button>
+            <Button
+              testID="body-map-taptogo-btn"
+              selected={tapToGoMode()}
+              disabled={!status().connected || !mapSnapshot()?.grid}
+              onPress={() => tapToGoMode.update((v) => !v)}
+              class={
+                tapToGoMode()
+                  ? "h-8 px-2.5 rounded-full bg-primary items-center justify-center active:opacity-75"
+                  : "h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75 disabled:opacity-40"
+              }
+            >
+              <Text
+                class={
+                  tapToGoMode()
+                    ? "text-primary-foreground text-[11px] font-semibold"
+                    : "text-stage-fg text-[11px] font-medium"
+                }
+              >
+                {tapToGoMode() ? t("tapToNavigateActive") : t("tapToNavigate")}
+              </Text>
+            </Button>
+            <Button
+              testID="body-map-mark-btn"
+              disabled={!status().connected}
+              onPress={() => markPlaceOpen.update((v) => !v)}
+              class="h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75 disabled:opacity-40"
+            >
+              <Text class="text-stage-fg text-[11px] font-medium">{t("markCurrentPlace")}</Text>
+            </Button>
+            <Button
+              testID="body-map-reset-btn"
+              disabled={!status().connected}
+              onPress={() => resetConfirmOpen.update((v) => !v)}
+              class="h-8 px-2.5 rounded-full bg-stage-tile items-center justify-center active:opacity-75 disabled:opacity-40"
+            >
+              <Text class="text-destructive text-[11px] font-semibold">{t("resetMapLabel")}</Text>
+            </Button>
+          </View>
+        </If>
+      </View>
+
+      {/* 4. Right-Side Translucent Floating Glass Control Overlay (~40% wide, collapsible) */}
+      <View
+        class="absolute top-2.5 right-2.5 bottom-2.5 items-end justify-start"
+        style={{ pointerEvents: "box-none" }}
+      >
         <If
-          when={otherCandidates().length > 0}
+          when={hudExpanded()}
           else={
-            <View class="py-1">
+            <Button
+              testID="body-hud-toggle"
+              onPress={() => hudExpanded.set(true)}
+              style={{ pointerEvents: "auto" }}
+              class="min-h-10 px-3.5 rounded-full bg-glass-bg border border-stage-pill-border items-center justify-center active:opacity-75"
+            >
+              <Text class="text-stage-fg text-xs font-semibold">{t("floatingHudShow")}</Text>
+            </Button>
+          }
+        >
+          <View
+            testID="body-floating-hud"
+            class="rounded-2xl bg-glass-bg border border-stage-pill-border p-2.5 gap-2"
+            style={{
+              width: hudWidth(),
+              maxHeight: "100%",
+              pointerEvents: "auto",
+            }}
+          >
+            {/* HUD Header: Title + Collapse + Stop */}
+            <View class="flex-row items-center justify-between gap-1.5">
+              <Text class="text-stage-fg text-xs font-semibold flex-1" style={{ numberOfLines: 1 }}>
+                {t("directionalWheel")}
+              </Text>
+              <Button
+                testID="body-wheel-stop"
+                accessibilityLabel={t("wheelStop")}
+                disabled={!status().connected}
+                onPress={() => {
+                  wheelResetToken.update((n) => n + 1);
+                  wheelDraft.set(null);
+                  void props.store.stopBody(true);
+                }}
+                class="min-h-8 px-2.5 rounded-full bg-destructive items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-destructive-foreground text-[11px] font-bold">
+                  {t("wheelStop")}
+                </Text>
+              </Button>
+              <Button
+                testID="body-hud-toggle"
+                onPress={() => hudExpanded.set(false)}
+                class="min-h-8 px-2.5 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-stage-fg text-[11px] font-medium">{t("floatingHudHide")}</Text>
+              </Button>
+            </View>
+
+            {/* Quick Mode Pills (X5 only) */}
+            <If when={isX5Ws()}>
+              <View class="flex-row flex-wrap items-center gap-1">
+                <Each of={QUICK_MODES} key={(m) => m.id}>
+                  {(m) => {
+                    const active = () => currentMode().toUpperCase() === m().id;
+                    return (
+                      <Button
+                        testID={`body-quick-mode-${m().id}`}
+                        selected={active()}
+                        disabled={!status().connected || mgmtBusy()}
+                        onPress={() => void switchRobotMode(m().id)}
+                        class={
+                          active()
+                            ? "h-7 px-2 rounded-full bg-primary items-center justify-center active:opacity-75"
+                            : "h-7 px-2 rounded-full bg-stage-tile border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                        }
+                      >
+                        <Text
+                          class={
+                            active()
+                              ? "text-primary-foreground text-[11px] font-semibold"
+                              : "text-stage-fg text-[11px] font-medium"
+                          }
+                        >
+                          {m().label}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </If>
+
+            {/* Main HUD Body: Joystick + Capability-Gated Head & Fill Light */}
+            <Scroll class="flex-1" contentClass="gap-2">
+              <View class="flex-row items-stretch gap-2">
+                {/* 360° Stepless Analog Wheel */}
+                <View class="flex-1 rounded-xl bg-stage-tile border border-stage-pill-border p-2 items-center justify-between gap-1">
+                  <SteplessWheel
+                    testID="body-wheel-joystick"
+                    accessibilityLabel={t("directionalWheel")}
+                    disabled={!canControlMotion()}
+                    resetToken={wheelResetToken()}
+                    size={cockpitWheelSize()}
+                    onVectorChange={(speed, turn) => {
+                      wheelDraft.set({ speed, turn });
+                      void props.store.setBodyDriveVector(speed, turn);
+                    }}
+                    onRelease={() => {
+                      wheelDraft.set(null);
+                      void props.store.stopBody();
+                    }}
+                  />
+                  <Text
+                    testID="body-wheel-vector"
+                    class="w-full text-stage-fg text-[11px] font-medium text-center"
+                    style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+                  >
+                    {wheelVectorLabel()}
+                  </Text>
+                </View>
+
+                {/* Head Pitch (Grayed Out + Disabled When Unsupported) */}
+                <View
+                  testID="body-head-card"
+                  class={
+                    hwCaps().headPitch
+                      ? "w-28 rounded-xl bg-stage-tile border border-stage-pill-border px-2 py-1.5 justify-between gap-1"
+                      : "w-28 rounded-xl bg-stage-tile border border-stage-pill-border px-2 py-1.5 justify-between gap-1 opacity-40"
+                  }
+                >
+                  <View class="flex-row items-center justify-between gap-1">
+                    <View class="flex-1 justify-between">
+                      <Button
+                        testID="body-head-up"
+                        disabled={!canControlHead()}
+                        onPress={() => setHeadPreset("head_up")}
+                        class="min-h-8 justify-center active:opacity-75 disabled:opacity-45"
+                      >
+                        <Text class="text-stage-fg text-[11px] font-medium">{t("headUp")}</Text>
+                      </Button>
+                      <Button
+                        testID="body-head-center"
+                        disabled={!canControlHead()}
+                        accessibilityLabel={t("headCenter")}
+                        onPress={() => setHeadPreset("head_center")}
+                        class="min-h-8 justify-center active:opacity-75 disabled:opacity-45"
+                      >
+                        <Text
+                          testID="body-head-degrees"
+                          class="text-stage-fg text-base font-bold"
+                          style={{ fontVariant: ["tabular-nums"] }}
+                        >
+                          {hwCaps().headPitch
+                            ? `${Math.round((headDraft() ?? status().headDegrees) * 10) / 10}°`
+                            : "--"}
+                        </Text>
+                      </Button>
+                      <Button
+                        testID="body-head-down"
+                        disabled={!canControlHead()}
+                        onPress={() => setHeadPreset("head_down")}
+                        class="min-h-8 justify-center active:opacity-75 disabled:opacity-45"
+                      >
+                        <Text class="text-stage-fg text-[11px] font-medium">{t("headDown")}</Text>
+                      </Button>
+                    </View>
+                    <VerticalPitchSlider
+                      testID="body-head-slider"
+                      accessibilityLabel={t("headPitchSlider")}
+                      min={25}
+                      max={85}
+                      step={0}
+                      value={headDraft() ?? status().headDegrees}
+                      disabled={!canControlHead()}
+                      onChange={(deg) => {
+                        void requestHead(deg);
+                      }}
+                      onChangeEnd={(deg) => {
+                        const finished = requestHead(deg);
+                        const revision = headRevision;
+                        void finished.finally(() => {
+                          if (revision === headRevision) headDraft.set(null);
+                        });
+                      }}
+                    />
+                  </View>
+                  <If when={!hwCaps().headPitch}>
+                    <Text
+                      testID="body-head-unsupported-label"
+                      class="text-stage-pill-muted text-[10px] text-center"
+                      style={{ numberOfLines: 2 }}
+                    >
+                      {t("headPitchUnsupported")}
+                    </Text>
+                  </If>
+                </View>
+              </View>
+
+              {/* Fill Light Card (Grayed Out + Disabled When Unsupported) */}
+              <View
+                testID="body-light-card"
+                class={
+                  hwCaps().fillLight
+                    ? "rounded-xl bg-stage-tile border border-stage-pill-border px-2.5 py-1.5 gap-1"
+                    : "rounded-xl bg-stage-tile border border-stage-pill-border px-2.5 py-1.5 gap-1 opacity-40"
+                }
+              >
+                <Button
+                  testID="body-light-toggle"
+                  selected={effectiveLightOn()}
+                  disabled={!canControlLight()}
+                  onPress={() => toggleLight()}
+                  class={
+                    effectiveLightOn()
+                      ? "min-h-9 w-full rounded-lg bg-primary px-2.5 flex-row items-center justify-between gap-2 active:opacity-75 disabled:opacity-45"
+                      : "min-h-9 w-full rounded-lg bg-stage-bg border border-stage-pill-border px-2.5 flex-row items-center justify-between gap-2 active:opacity-75 disabled:opacity-45"
+                  }
+                >
+                  <Text
+                    testID="body-light-status-label"
+                    class={
+                      effectiveLightOn()
+                        ? "text-primary-foreground text-[11px] font-semibold flex-1"
+                        : "text-stage-fg text-[11px] font-medium flex-1"
+                    }
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {hwCaps().fillLight
+                      ? effectiveLightOn()
+                        ? t("fillLightOn")
+                        : t("fillLightOff")
+                      : t("fillLightUnsupported")}
+                  </Text>
+                  <Text
+                    testID="body-light-brightness-value"
+                    class={
+                      effectiveLightOn()
+                        ? "text-primary-foreground text-[11px] font-semibold"
+                        : "text-stage-pill-muted text-[11px] font-medium"
+                    }
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {hwCaps().fillLight ? `${effectiveLightPercent()}%` : t("hardwareUnsupportedTag")}
+                  </Text>
+                </Button>
+                <HorizontalValueSlider
+                  testID="body-light-slider"
+                  accessibilityLabel={t("fillLightBrightness")}
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={effectiveLightPercent()}
+                  disabled={!canControlLight()}
+                  onChange={(pct) => {
+                    void requestLightPercent(pct);
+                  }}
+                  onChangeEnd={(pct) => {
+                    const finished = requestLightPercent(pct);
+                    const revision = lightRevision;
+                    void finished.finally(() => {
+                      if (revision === lightRevision) lightDraft.set(null);
+                    });
+                  }}
+                />
+              </View>
+            </Scroll>
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+
+  // =========================================================================
+  // Tab 2: Places & Persons
+  // =========================================================================
+  const renderPlacesPersonsTab = () => (
+    <Scroll class="flex-1" contentClass="gap-3 pb-6">
+      {/* Semantic Places Card */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-3">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-foreground text-sm font-semibold">已标注语义地点</Text>
+          <Button
+            onPress={() => void refreshPlacesAndPersons()}
+            class="min-h-8 px-2.5 rounded-full border border-border bg-muted items-center justify-center active:opacity-75"
+          >
+            <Text class="text-foreground text-xs font-medium">{t("refreshPower")}</Text>
+          </Button>
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <Input
+            testID="body-new-place-input"
+            value={newPlaceName()}
+            onChange={(e) => newPlaceName.set(e.value)}
+            placeholder="地点名称（如 客厅、充电座）"
+            class="flex-1 h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+          />
+          <Button
+            testID="body-save-place-btn"
+            disabled={!status().connected || mgmtBusy() || !newPlaceName().trim()}
+            onPress={() => void saveCurrentPosePlace(newPlaceName())}
+            class="h-10 px-3.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+          >
+            <Text class="text-primary-foreground text-xs font-semibold">标记当前位置</Text>
+          </Button>
+        </View>
+
+        <If
+          when={placesList().length > 0}
+          else={
+            <View class="rounded-xl border border-border bg-muted px-3 py-2.5">
               <Text class="text-muted-foreground text-xs">
-                {status().scanning
-                  ? t("scanningNearbyDocks")
-                  : status().scanCompleted
-                    ? isX5Ws()
-                      ? t("x5NoRobotsFound")
-                      : t(status().connected ? "noOtherDocksFound" : "noNearbyDocksFound")
-                    : status().error
-                      ? t("retryScanDock")
-                    : t("scanToChooseDock")}
+                暂无已标注地点。将小车开到房间中心后点击「标记当前位置」即可保存。
               </Text>
             </View>
           }
         >
-          <View class="gap-1">
-            <Each of={otherCandidates()} key={(c) => c.id}>
-              {(c) => (
-                <View class="min-h-11 flex-row items-center justify-between gap-2">
-                  <Text
-                    class="text-foreground text-sm font-medium flex-1"
-                    style={{ numberOfLines: 1 }}
-                  >
-                    {c().name}
-                  </Text>
-                  <View class="flex-row items-center gap-2.5">
-                    <SignalBars rssi={c().rssi} />
-                    <Button
-                      testID={`body-connect-${c().id}`}
-                      onPress={() =>
-                        void props.store.connectBodyDevice({
-                          deviceId: c().id,
-                          deviceName: c().name,
-                        })
-                      }
-                      class="min-h-11 px-3.5 rounded-full border border-border bg-muted items-center justify-center active:opacity-75"
+          <View class="gap-2">
+            <Each of={placesList()} key={(p) => p.name}>
+              {(place) => (
+                <View class="rounded-xl border border-border bg-muted px-3 py-2 flex-row items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                      {place().name}
+                    </Text>
+                    <Text
+                      class="text-muted-foreground text-[11px]"
+                      style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      <Text class="text-foreground text-xs font-medium">
-                        {t("connectDockBtn")}
-                      </Text>
-                    </Button>
+                      {`x=${place().x.toFixed(2)}m, y=${place().y.toFixed(2)}m`}
+                    </Text>
                   </View>
+                  <Button
+                    disabled={!status().connected}
+                    onPress={() => void navigateToPlace(place().name)}
+                    class="min-h-9 px-3 rounded-full bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-primary-foreground text-xs font-semibold">前往</Text>
+                  </Button>
+                  <Button
+                    disabled={!status().connected}
+                    onPress={() => void deletePlace(place().name)}
+                    class="min-h-9 px-2.5 rounded-full border border-border bg-card items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-destructive text-xs font-medium">删除</Text>
+                  </Button>
                 </View>
               )}
             </Each>
@@ -577,301 +1224,389 @@ export function BodySpaceView(props: {
         </If>
       </View>
 
-      {/* Bottom Connection Action */}
-      <If when={status().connected || status().connecting || config().savedDeviceId}>
-      <View class="border-t border-border pt-1 items-center justify-center">
+      {/* ReID Persons Card */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-3">
+        <Text class="text-foreground text-sm font-semibold">已建档人员 (ReID 跟随)</Text>
+        <View class="flex-row items-center gap-2">
+          <Input
+            testID="body-new-person-input"
+            value={newPersonName()}
+            onChange={(e) => newPersonName.set(e.value)}
+            placeholder="成员称呼（如 爸爸、小高）"
+            class="flex-1 h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+          />
+          <Button
+            testID="body-enroll-person-btn"
+            disabled={!status().connected || mgmtBusy() || !newPersonName().trim()}
+            onPress={() => void enrollPerson()}
+            class="h-10 px-3.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+          >
+            <Text class="text-primary-foreground text-xs font-semibold">建档登记</Text>
+          </Button>
+        </View>
+
         <If
-          when={status().connected || status().connecting}
+          when={personsList().length > 0}
           else={
-            <Button
-              testID="body-connect-primary-btn"
-              disabled={status().connecting}
-              onPress={() => void props.store.connectBodyDevice()}
-              class="min-h-11 w-full rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
-            >
-              <Text class="text-primary-foreground text-sm font-semibold">
-                {status().connecting ? t("connectingDock") : t("connectSavedDock")}
+            <View class="rounded-xl border border-border bg-muted px-3 py-2.5">
+              <Text class="text-muted-foreground text-xs">
+                暂无已建档人员。站在小车正前方后输入称呼点击「建档登记」。
               </Text>
-            </Button>
+            </View>
           }
         >
-          <Button
-            testID="body-disconnect-btn"
-            onPress={() => void props.store.disconnectBody()}
-            class="min-h-11 w-full rounded-xl items-center justify-center active:bg-muted"
-          >
-            <Text class="text-muted-foreground text-sm font-medium">
-              {t("disconnectDockBtn")}
-            </Text>
-          </Button>
+          <View class="gap-2">
+            <Each of={personsList()} key={(p) => p.id}>
+              {(person) => (
+                <View class="rounded-xl border border-border bg-muted px-3 py-2 flex-row items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                      {person().name || person().id}
+                    </Text>
+                    <Text class="text-muted-foreground text-[11px]">
+                      {`ID: ${person().id}${person().anchor_count ? ` · 样本 ${person().anchor_count}` : ""}`}
+                    </Text>
+                  </View>
+                  <Button
+                    disabled={!status().connected}
+                    onPress={() => void followPerson(person())}
+                    class="min-h-9 px-3 rounded-full bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-primary-foreground text-xs font-semibold">跟随</Text>
+                  </Button>
+                  <Button
+                    disabled={!status().connected}
+                    onPress={() => void deletePerson(person().id)}
+                    class="min-h-9 px-2.5 rounded-full border border-border bg-card items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-destructive text-xs font-medium">删除</Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
+          </View>
         </If>
       </View>
-      </If>
-      <If when={!isSimulation() && !isX5Ws() && !!config().savedDeviceId}>
-        <Button
-          testID="body-forget-saved-btn"
-          onPress={() => void props.store.forgetSavedDock()}
-          class="min-h-11 w-full border-t border-border items-center justify-center rounded-xl active:bg-muted"
-        >
-          <Text class="text-muted-foreground text-xs font-medium">
-            {t("forgetSavedDock")}
-          </Text>
-        </Button>
-      </If>
-    </View>
+    </Scroll>
   );
 
-  const wide = () => windowSize().width >= 600;
-  const stackRightControls = () => windowSize().width < 380;
-  const wheelSize = () => {
-    const sz = windowSize();
-    if (sz.width >= 600) {
-      return Math.max(116, Math.min(136, sz.height - 268));
-    }
-    if (sz.width < 380) {
-      return 132;
-    }
-    return Math.max(116, Math.min(136, Math.floor((sz.width - 72) / 2)));
-  };
-
-  const renderRightCard = () => (
-    <View
-      class={
-        stackRightControls()
-          ? "rounded-2xl border border-border bg-card p-2.5 flex-col gap-2"
-          : "rounded-2xl border border-border bg-card p-2 flex-row gap-2"
-      }
-    >
-      {/* Left Inner Sub-panel: 360° Stepless Analog Wheel */}
-      <View class="flex-1 rounded-2xl bg-muted border border-border p-2 items-center justify-between gap-1">
-        <View class="w-full flex-row items-center justify-between gap-1.5">
-          <Text
-            class="flex-1 text-foreground text-xs font-semibold"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("directionalWheel")}
-          </Text>
-          <Button
-            testID="body-wheel-stop"
-            accessibilityLabel={t("wheelStop")}
-            disabled={!status().connected}
-            onPress={() => {
-              wheelResetToken.update((n) => n + 1);
-              wheelDraft.set(null);
-              void props.store.stopBody(true);
-            }}
-            class="min-w-11 min-h-11 px-2.5 rounded-full border border-border bg-card flex-row items-center justify-center gap-1.5 active:opacity-75 disabled:opacity-40"
-          >
-            <View class="w-2.5 h-2.5 rounded-xs bg-destructive" />
-            <Text class="text-foreground text-xs font-semibold">
-              {t("wheelStop")}
+  // =========================================================================
+  // Tab 3: Capabilities & Link
+  // =========================================================================
+  const renderCapabilitiesTab = () => (
+    <Scroll class="flex-1" contentClass="gap-3 pb-6">
+      {/* Connection & LAN Scan Card */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-3">
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground text-sm font-semibold" style={{ numberOfLines: 1 }}>
+              {status().deviceName}
             </Text>
-          </Button>
-        </View>
-
-        <View class="items-center justify-center">
-          <SteplessWheel
-            testID="body-wheel-joystick"
-            accessibilityLabel={t("directionalWheel")}
-            disabled={!canControlMotion()}
-            resetToken={wheelResetToken()}
-            size={wheelSize()}
-            onVectorChange={(speed, turn) => {
-              wheelDraft.set({ speed, turn });
-              void props.store.setBodyDriveVector(speed, turn);
-            }}
-            onRelease={() => {
-              wheelDraft.set(null);
-              void props.store.stopBody();
-            }}
-          />
-        </View>
-
-        <View class="w-full items-center gap-0.5">
-          <Text
-            testID="body-wheel-vector"
-            class="w-full text-foreground text-xs font-medium text-center"
-            style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
-          >
-            {wheelVectorLabel()}
-          </Text>
-          <Text
-            class="w-full text-muted-foreground text-xs text-center"
-            style={{ numberOfLines: 1 }}
-          >
-            {t("wheelGestureHint")}
-          </Text>
-        </View>
-      </View>
-
-      {/* Right Inner Column: Two-Column Head Pitch Card + Fill Light Brightness Card */}
-      <View class="flex-1 justify-between gap-2">
-        {/* Top Recessed Sub-panel: Head Presets Stack + Vertical Pitch Slider */}
-        <View class="flex-1 rounded-2xl bg-muted border border-border px-2.5 py-1 flex-row items-center justify-between gap-2">
-          <View class="flex-1 justify-between">
-            <Button
-              testID="body-head-up"
-              disabled={!canControlMotion()}
-              onPress={() => setHeadPreset("head_up")}
-              class="min-h-11 justify-center active:opacity-75 disabled:opacity-40"
-            >
-              <Text
-                class={
-                  status().headPose === "up"
-                    ? "text-foreground text-xs font-bold"
-                    : "text-muted-foreground text-xs font-medium"
-                }
+            <View class="flex-row items-center gap-1.5">
+              <View class={statusDotClass()} />
+              <Text class="text-muted-foreground text-xs">{statusLabel()}</Text>
+            </View>
+          </View>
+          <View class="flex-row items-center gap-1.5">
+            <If when={status().connected}>
+              <Button
+                testID="body-disconnect-btn"
+                onPress={() => void props.store.disconnectBody()}
+                class="min-h-10 px-3 rounded-full border border-border bg-muted items-center justify-center active:opacity-75"
               >
-                {t("headUp")}
-              </Text>
-            </Button>
-
+                <Text class="text-foreground text-xs font-medium">{t("disconnectDockBtn")}</Text>
+              </Button>
+            </If>
             <Button
-              testID="body-head-center"
-              disabled={!canControlMotion()}
-              accessibilityLabel={t("headCenter")}
-              onPress={() => setHeadPreset("head_center")}
-              class="min-h-11 justify-center active:opacity-75 disabled:opacity-40"
+              testID="body-tab3-scan-btn"
+              disabled={connectionBusy()}
+              onPress={() => void props.store.scanBodyDevices()}
+              class="min-h-10 px-3 rounded-full bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
             >
-              <Text
-                testID="body-head-degrees"
-                class="text-foreground text-2xl font-bold"
-                style={{ fontVariant: ["tabular-nums"] }}
-              >
-                {`${Math.round((headDraft() ?? status().headDegrees) * 10) / 10}°`}
-              </Text>
-            </Button>
-
-            <Button
-              testID="body-head-down"
-              disabled={!canControlMotion()}
-              onPress={() => setHeadPreset("head_down")}
-              class="min-h-11 justify-center active:opacity-75 disabled:opacity-40"
-            >
-              <Text
-                class={
-                  status().headPose === "down"
-                    ? "text-foreground text-xs font-bold"
-                    : "text-muted-foreground text-xs font-medium"
-                }
-              >
-                {t("headDown")}
+              <Text class="text-primary-foreground text-xs font-semibold">
+                {status().scanning ? t("scanningNearbyDocks") : t("x5ScanBtn")}
               </Text>
             </Button>
           </View>
-
-          <VerticalPitchSlider
-            testID="body-head-slider"
-            accessibilityLabel={t("headPitchSlider")}
-            min={25}
-            max={85}
-            step={0}
-            value={headDraft() ?? status().headDegrees}
-            disabled={!canControlMotion()}
-            onChange={(deg) => {
-              void requestHead(deg);
-            }}
-            onChangeEnd={(deg) => {
-              const finished = requestHead(deg);
-              const revision = headRevision;
-              void finished.finally(() => {
-                if (revision === headRevision) headDraft.set(null);
-              });
-            }}
-          />
         </View>
 
-        {/* Bottom Fill Light Toggle + Stepless Brightness Card */}
-        <View class="rounded-2xl bg-muted border border-border px-2.5 py-1 gap-0.5">
-          <Button
-            testID="body-light-toggle"
-            selected={effectiveLightOn()}
-            disabled={!canControlLight()}
-            onPress={() => toggleLight()}
-            class={
-              effectiveLightOn()
-                ? "min-h-11 w-full rounded-xl bg-primary border border-transparent px-3 flex-row items-center justify-between gap-2 active:opacity-75 disabled:opacity-40"
-                : "min-h-11 w-full rounded-xl bg-card border border-border px-3 flex-row items-center justify-between gap-2 active:opacity-75 disabled:opacity-40"
-            }
-          >
-            <View class="flex-row items-center gap-2 flex-1 min-w-0">
-              <View
-                class={
-                  effectiveLightOn()
-                    ? "w-2.5 h-2.5 rounded-full bg-primary-foreground"
-                    : "w-2.5 h-2.5 rounded-full border border-muted-foreground"
-                }
-              />
-              <Text
-                class={
-                  effectiveLightOn()
-                    ? "text-primary-foreground text-xs font-semibold flex-1"
-                    : "text-foreground text-xs font-medium flex-1"
-                }
-                style={{ numberOfLines: 1 }}
-              >
-                {effectiveLightOn() ? t("fillLightOn") : t("fillLightOff")}
-              </Text>
-            </View>
-            <Text
-              testID="body-light-brightness-value"
-              class={
-                effectiveLightOn()
-                  ? "text-primary-foreground text-xs font-semibold"
-                  : "text-muted-foreground text-xs font-medium"
-              }
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {`${effectiveLightPercent()}%`}
-            </Text>
-          </Button>
+        <If when={status().error !== null}>
+          <View class="rounded-xl border border-destructive bg-muted px-3 py-2">
+            <Text class="text-destructive text-xs font-medium">{status().error ?? ""}</Text>
+          </View>
+        </If>
 
-          <HorizontalValueSlider
-            testID="body-light-slider"
-            accessibilityLabel={t("fillLightBrightness")}
-            min={0}
-            max={100}
-            step={1}
-            value={effectiveLightPercent()}
-            disabled={!canControlLight()}
-            onChange={(pct) => {
-              void requestLightPercent(pct);
+        <SwitchRow
+          testID="body-autoconnect-toggle"
+          label={t("connectSavedOnLaunch")}
+          checked={config().autoConnect}
+          onChange={(value) => void props.store.configureBody({ autoConnect: value })}
+        />
+
+        <If when={status().candidates.length > 0}>
+          <View class="gap-1.5">
+            <Text class="text-muted-foreground text-xs font-medium">
+              {isX5Ws() ? t("x5NearbyRobots") : t("nearbyDocks")}
+            </Text>
+            <Each
+              of={status().candidates as ReadonlyArray<{ id: string; name: string; rssi: number | null }>}
+              key={(c) => c.id}
+            >
+              {(candidate) => (
+                <View class="rounded-xl border border-border bg-muted px-3 py-2 flex-row items-center justify-between gap-2">
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
+                      {candidate().name}
+                    </Text>
+                    <Text class="text-muted-foreground text-[11px]" style={{ numberOfLines: 1 }}>
+                      {candidate().id}
+                    </Text>
+                  </View>
+                  <SignalBars rssi={candidate().rssi} />
+                  <Button
+                    disabled={connectionBusy()}
+                    onPress={() =>
+                      void props.store.connectBodyDevice({
+                        deviceId: candidate().id,
+                        deviceName: candidate().name,
+                      })
+                    }
+                    class="min-h-9 px-3 rounded-full bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-primary-foreground text-xs font-semibold">
+                      {t("connectDockBtn")}
+                    </Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
+
+      {/* Speed Gear Card (Default High 1.0 m/s) */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+        <Text class="text-foreground text-sm font-semibold">底盘速度档位（默认高速 1.0 m/s）</Text>
+        <View class="flex-row items-center gap-2">
+          <Each of={SPEED_GEARS} key={(g) => g.id}>
+            {(gear) => {
+              const active = () => activeSpeedGear() === gear().id;
+              return (
+                <Button
+                  testID={`body-speed-gear-${gear().id}`}
+                  selected={active()}
+                  onPress={() => void setSpeedGear(gear().id)}
+                  class={
+                    active()
+                      ? "flex-1 min-h-11 rounded-xl bg-primary items-center justify-center px-2 active:opacity-75"
+                      : "flex-1 min-h-11 rounded-xl border border-border bg-muted items-center justify-center px-2 active:opacity-75"
+                  }
+                >
+                  <Text
+                    class={
+                      active()
+                        ? "text-primary-foreground text-xs font-semibold"
+                        : "text-foreground text-xs font-medium"
+                    }
+                  >
+                    {gear().label}
+                  </Text>
+                  <Text
+                    class={
+                      active()
+                        ? "text-primary-foreground text-[10px]"
+                        : "text-muted-foreground text-[10px]"
+                    }
+                  >
+                    {gear().desc}
+                  </Text>
+                </Button>
+              );
             }}
-            onChangeEnd={(pct) => {
-              const finished = requestLightPercent(pct);
-              const revision = lightRevision;
-              void finished.finally(() => {
-                if (revision === lightRevision) lightDraft.set(null);
-              });
-            }}
-          />
+          </Each>
         </View>
       </View>
-    </View>
+
+      {/* Hardware Capabilities Matrix */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2">
+        <Text class="text-foreground text-sm font-semibold">当前底盘硬件能力</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Each
+            of={[
+              { label: "麦轮驱动", ok: hwCaps().chassisDrive },
+              { label: "原地自旋", ok: hwCaps().inPlaceSpin },
+              { label: "横向平移", ok: hwCaps().lateralStrafe },
+              { label: "VSLAM 建图", ok: hwCaps().mapBuilding },
+              { label: "抬头俯仰云台", ok: hwCaps().headPitch },
+              { label: "机载补光灯", ok: hwCaps().fillLight },
+            ]}
+            key={(item) => item.label}
+          >
+            {(item) => (
+              <View
+                class={
+                  item().ok
+                    ? "px-2.5 py-1.5 rounded-full border border-verified bg-muted"
+                    : "px-2.5 py-1.5 rounded-full border border-border bg-muted opacity-50"
+                }
+              >
+                <Text
+                  class={
+                    item().ok
+                      ? "text-foreground text-xs font-medium"
+                      : "text-muted-foreground text-xs"
+                  }
+                >
+                  {`${item().label} · ${item().ok ? "支持" : t("hardwareUnsupportedTag")}`}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </View>
+
+      {/* Collapsible Manual X5 Endpoint */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+        <Button
+          testID="body-manual-x5-toggle"
+          onPress={() => manualConnectOpen.update((v) => !v)}
+          class="flex-row items-center justify-between min-h-9"
+        >
+          <Text class="text-foreground text-xs font-semibold">手动填写 X5 IP / 令牌</Text>
+          <Text class="text-muted-foreground text-xs">
+            {manualConnectOpen() ? "收起" : "展开"}
+          </Text>
+        </Button>
+        <If when={manualConnectOpen()}>
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <Input
+                testID="body-x5-host-input"
+                value={x5HostDraft()}
+                onChange={(e) => x5HostDraft.set(e.value)}
+                placeholder="192.168.43.100"
+                class="flex-1 h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+              />
+              <Input
+                testID="body-x5-port-input"
+                value={x5PortDraft()}
+                onChange={(e) => x5PortDraft.set(e.value)}
+                placeholder="18095"
+                class="w-24 h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+              />
+            </View>
+            <Input
+              testID="body-x5-token-input"
+              value={x5TokenDraft()}
+              onChange={(e) => x5TokenDraft.set(e.value)}
+              placeholder={t("x5TokenLabel")}
+              class="h-10 rounded-xl border border-border bg-background px-3 text-foreground text-xs"
+            />
+            <Button
+              testID="body-x5-connect-btn"
+              disabled={connectionBusy()}
+              onPress={() => void connectX5Ws()}
+              class="min-h-10 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+            >
+              <Text class="text-primary-foreground text-xs font-semibold">{t("x5ConnectBtn")}</Text>
+            </Button>
+          </View>
+        </If>
+      </View>
+
+      {/* Collapsible Developer Transport Modes (BLE / X5 / Simulation tucked away from top bar) */}
+      <View class="rounded-2xl border border-border bg-card p-3.5 gap-2.5">
+        <Button
+          testID="body-dev-transport-toggle"
+          onPress={() => devTransportOpen.update((v) => !v)}
+          class="flex-row items-center justify-between min-h-9"
+        >
+          <Text class="text-muted-foreground text-xs font-medium">{t("devTransportModes")}</Text>
+          <Text class="text-muted-foreground text-xs">
+            {devTransportOpen() ? "收起" : "展开"}
+          </Text>
+        </Button>
+        <If when={devTransportOpen()}>
+          <View class="flex-row items-center gap-2">
+            <Button
+              testID="body-mode-x5"
+              selected={status().mode === "x5_ws"}
+              onPress={() => void props.store.configureBody({ mode: "x5_ws" })}
+              class={
+                status().mode === "x5_ws"
+                  ? "flex-1 min-h-10 rounded-xl bg-primary items-center justify-center"
+                  : "flex-1 min-h-10 rounded-xl border border-border bg-muted items-center justify-center"
+              }
+            >
+              <Text
+                class={
+                  status().mode === "x5_ws"
+                    ? "text-primary-foreground text-xs font-semibold"
+                    : "text-foreground text-xs"
+                }
+              >
+                {t("x5WsDock")}
+              </Text>
+            </Button>
+            <Button
+              testID="body-mode-ble"
+              selected={status().mode === "real_ble"}
+              onPress={() => void props.store.configureBody({ mode: "real_ble" })}
+              class={
+                status().mode === "real_ble"
+                  ? "flex-1 min-h-10 rounded-xl bg-primary items-center justify-center"
+                  : "flex-1 min-h-10 rounded-xl border border-border bg-muted items-center justify-center"
+              }
+            >
+              <Text
+                class={
+                  status().mode === "real_ble"
+                    ? "text-primary-foreground text-xs font-semibold"
+                    : "text-foreground text-xs"
+                }
+              >
+                {t("bleDock")}
+              </Text>
+            </Button>
+            <Button
+              testID="body-mode-sim"
+              selected={status().mode === "simulation"}
+              onPress={() => void props.store.configureBody({ mode: "simulation" })}
+              class={
+                status().mode === "simulation"
+                  ? "flex-1 min-h-10 rounded-xl bg-primary items-center justify-center"
+                  : "flex-1 min-h-10 rounded-xl border border-border bg-muted items-center justify-center"
+              }
+            >
+              <Text
+                class={
+                  status().mode === "simulation"
+                    ? "text-primary-foreground text-xs font-semibold"
+                    : "text-foreground text-xs"
+                }
+              >
+                {t("simulationMode")}
+              </Text>
+            </Button>
+          </View>
+          <If when={isSimulation() && status().connected}>
+            <SwitchRow
+              testID="body-sim-dock-switch"
+              label={t("simulatePlaceOnDock")}
+              checked={status().isDocked}
+              onChange={(docked) => void props.store.setSimulatedDock(docked)}
+            />
+          </If>
+        </If>
+      </View>
+    </Scroll>
   );
 
   return (
-    <If
-      when={wide()}
-      else={
-        <Scroll class="flex-1" contentClass="gap-3 pb-5">
-          {renderLeftCard()}
-          {renderRightCard()}
-        </Scroll>
-      }
-    >
-      <View class="flex-1 flex-row gap-3 min-h-0">
-        <View style={{ flex: 5, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-2.5 pb-2">
-            {renderLeftCard()}
-          </Scroll>
-        </View>
-        <View style={{ flex: 7, minWidth: 0, minHeight: 0 }}>
-          <Scroll class="flex-1" contentClass="gap-2 pb-1">
-            {renderRightCard()}
-          </Scroll>
-        </View>
-      </View>
-    </If>
+    <View class="flex-1 min-h-0">
+      <If when={activeTab() === "cockpit"}>{renderCockpitTab()}</If>
+      <If when={activeTab() === "places_persons"}>{renderPlacesPersonsTab()}</If>
+      <If when={activeTab() === "capabilities"}>{renderCapabilitiesTab()}</If>
+    </View>
   );
 }
