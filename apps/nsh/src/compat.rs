@@ -397,7 +397,11 @@ async fn probe_single_x5(
     Some(doc)
 }
 
-async fn discover_x5_lan(port: u16, hint_host: &str, deadline_ms: u64) -> Result<String, String> {
+pub(crate) async fn discover_x5_lan(
+    port: u16,
+    hint_host: &str,
+    deadline_ms: u64,
+) -> Result<String, String> {
     use std::collections::HashSet;
     use std::net::Ipv4Addr;
 

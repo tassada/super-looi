@@ -206,5 +206,26 @@ pub(crate) fn install(
         )?,
     )?;
 
+    ctx.globals().set(
+        "__looi_discover_x5_robots",
+        Function::new(
+            ctx.clone(),
+            Async(
+                move |port: u32, hint_host: String, timeout_ms: u32| async move {
+                    let target_port = if port == 0 || port > 65535 {
+                        18095u16
+                    } else {
+                        port as u16
+                    };
+                    let deadline_ms = (timeout_ms as u64).clamp(2000, 7500);
+                    let res = crate::compat::discover_x5_lan(target_port, &hint_host, deadline_ms)
+                        .await
+                        .map(Value::String);
+                    json_result(res)
+                },
+            ),
+        )?,
+    )?;
+
     Ok(NativeServicesGuard { bridge, sys, media })
 }
