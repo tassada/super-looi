@@ -283,6 +283,9 @@ export interface EbcMapSnapshotResponse {
   readonly guard_state?: string;
   readonly slam_intent?: string;
   readonly companion_permitted?: boolean;
+  readonly blocker?: string;
+  readonly blocker_label?: string;
+  readonly near_obstacle_m?: number | null;
   readonly map_nodes_count?: number;
   readonly is_empty_map?: boolean;
   readonly empty_map_threshold?: number;

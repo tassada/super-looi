@@ -1,7 +1,7 @@
 {
-  "name": "Super LOOI",
+  "name": "Super XiaoDi",
   "id": "com.gaoxiang.superlooi",
-  "icon": "../../assets/brand/super-looi-app-icon.png",
+  "icon": "../../assets/brand/super-xiaodi-app-icon.png",
   "version": "0.2.9",
   "build": 1,
   "rust": ".",

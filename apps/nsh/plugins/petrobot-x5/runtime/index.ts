@@ -61,10 +61,10 @@ const SECRET_API_TOKEN = "apiToken";
 const MAX_RECENT_EVENTS = 20;
 
 const HARD_ESTOP_RE =
-  /^(?:(?:hey\s+)?(?:looi|洛伊|小智|机器人)[\s,，:：]*)?(?:急停|紧急停止|紧急停车|马上停(?:下|车)?|立刻停(?:下|车)?|emergency\s*stop|e-?stop)[!！。.?？\s]*$/iu;
+  /^(?:(?:(?:hey|hi)\s+)?(?:小嘀|xiaodi|looi|洛伊|小智|机器人)[\s,，:：]*)?(?:急停|紧急停止|紧急停车|马上停(?:下|车)?|立刻停(?:下|车)?|emergency\s*stop|e-?stop)[!！。.?？\s]*$/iu;
 
 const SOFT_STOP_RE =
-  /^(?:(?:hey\s+)?(?:looi|洛伊|小智|机器人)[\s,，:：]*)?(?:请|快|先)?(?:停下(?:来)?|停一下|停住|停止(?:移动|运动|跟随|导航)?|别动(?:了)?|不要动(?:了)?|站住|原地停下|stop(?:\s+(?:moving|now|please|robot))?|halt|freeze|don't\s+move)[!！。.?？\s]*$/iu;
+  /^(?:(?:(?:hey|hi)\s+)?(?:小嘀|xiaodi|looi|洛伊|小智|机器人)[\s,，:：]*)?(?:请|快|先)?(?:停下(?:来)?|停一下|停住|停止(?:移动|运动|跟随|导航)?|别动(?:了)?|不要动(?:了)?|站住|原地停下|stop(?:\s+(?:moving|now|please|robot))?|halt|freeze|don't\s+move)[!！。.?？\s]*$/iu;
 
 export type LocalStopInterceptKind = "estop" | "idle" | null;
 
@@ -199,7 +199,8 @@ export function buildRobotContextSummary(state: PetRobotX5State): string {
       ? `${rState.battery_pct}%`
       : "未知";
   const estopTag = rState?.estop ? " | ESTOP=ON" : "";
-  const blockerTag = rState?.blocker ? ` | 阻断=${rState.blocker}` : "";
+  const blockerDetail = rState?.blocker_label || rState?.blocker || "";
+  const blockerTag = blockerDetail ? ` | 阻断=${blockerDetail}` : "";
   const leaseConflictTag = state.leaseConflict
     ? ` | 控车租约冲突(持有人=${state.leaseConflict.holder_client_id || "其他端"})`
     : "";

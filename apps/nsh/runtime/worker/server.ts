@@ -37,6 +37,9 @@ declare const __looi_emit_event: (
   coalesceKey?: string,
 ) => void;
 declare const __looi_platform_os: string;
+declare const __looi_discover_x5_robots:
+  | ((port: number, hintHost: string, timeoutMs: number) => Promise<string>)
+  | undefined;
 
 export function emitEvent(
   event: RuntimeDeltaEvent,
@@ -117,111 +120,18 @@ export class WorkerRuntimeServer {
       hintHost: string,
       timeoutMs: number,
     ): Promise<string> => {
+      if (typeof __looi_discover_x5_robots !== "function") {
+        throw new Error("x5.discover: native __looi_discover_x5_robots bridge unavailable");
+      }
       const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 18095;
-      const cleanHint = (hintHost || "").trim();
-      const devUrl = typeof process !== "undefined" ? process.env?.LOOI_PLUGIN_DEV_URL ?? "" : "";
-      const devMatch = /^https?:\/\/([^:/]+)/i.exec(devUrl);
-      const devHost = devMatch?.[1]?.trim() ?? "";
-
-      const priorityHosts = new Set<string>();
-      if (cleanHint) priorityHosts.add(cleanHint);
-      priorityHosts.add("192.168.2.37");
-      priorityHosts.add("192.168.43.100");
-      if (devHost) priorityHosts.add(devHost);
-
-      const subnets = new Set<string>();
-      const addSubnet = (ip: string) => {
-        const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(ip.trim());
-        if (m?.[1] && !m[1].startsWith("127.")) subnets.add(m[1]);
-      };
-      if (cleanHint && cleanHint !== "192.168.43.100") addSubnet(cleanHint);
-      if (devHost) addSubnet(devHost);
-      const hasExplicitLanHint = subnets.size > 0;
-      addSubnet("192.168.2.37");
-      if (!hasExplicitLanHint) {
-        for (const fallback of ["192.168.1", "192.168.0", "192.168.31"]) {
-          subnets.add(fallback);
-        }
-      }
-      if (cleanHint === "192.168.43.100") addSubnet(cleanHint);
-
       const safeTimeout =
-        typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? timeoutMs : 5000;
-      const deadline = Date.now() + Math.max(2000, Math.min(7500, safeTimeout));
-      const found: Array<Record<string, unknown>> = [];
-      const seen = new Set<string>();
-      let scanned = 0;
-
-      const probeHost = async (host: string, maxReqMs: number) => {
-        const remaining = deadline - Date.now();
-        if (remaining < 120) return;
-        scanned += 1;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), Math.min(maxReqMs, remaining));
-        const started = Date.now();
-        try {
-          const res = await globalThis.fetch(
-            `http://${host}:${targetPort}/api/ebc/v1/discovery`,
-            {
-              method: "GET",
-              headers: { Accept: "application/json" },
-              signal: controller.signal,
-            },
-          );
-          if (!res.ok) {
-            await res.body?.cancel().catch(() => {});
-            return;
-          }
-          const data = (await res.json()) as Record<string, unknown>;
-          if (!data || typeof data !== "object") return;
-          const key = `${host}:${targetPort}`;
-          if (seen.has(key)) return;
-          seen.add(key);
-          found.push({
-            ...data,
-            host,
-            port: targetPort,
-            rtt_ms: Math.max(1, Date.now() - started),
-          });
-        } catch {
-          // unreachable host
-        } finally {
-          clearTimeout(timer);
-        }
-      };
-
-      // Phase 1: Fast parallel direct probe of known/hint hosts (< 650ms)
-      await Promise.all([...priorityHosts].map((h) => probeHost(h, 650)));
-
-      // Phase 2: Subnet /24 sweep (skip if Phase 1 already found a robot to keep scan snappy)
-      if (found.length === 0 && Date.now() < deadline - 200) {
-        const sweepCandidates: string[] = [];
-        for (const prefix of subnets) {
-          for (let i = 1; i <= 254; i++) {
-            const ip = `${prefix}.${i}`;
-            if (!priorityHosts.has(ip)) sweepCandidates.push(ip);
-          }
-        }
-        const concurrency = 18;
-        let cursor = 0;
-        const workers = Array.from(
-          { length: Math.min(concurrency, sweepCandidates.length) },
-          async () => {
-            while (cursor < sweepCandidates.length && Date.now() < deadline && found.length === 0) {
-              const nextHost = sweepCandidates[cursor++];
-              if (nextHost) await probeHost(nextHost, 550);
-            }
-          },
-        );
-        await Promise.all(workers);
+        typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? Math.round(timeoutMs) : 5000;
+      const raw = await __looi_discover_x5_robots(targetPort, (hintHost || "").trim(), safeTimeout);
+      const envelope = JSON.parse(raw) as { value?: string; error?: string };
+      if (envelope.error) {
+        throw new Error(envelope.error);
       }
-
-      return JSON.stringify({
-        ok: true,
-        scanned,
-        subnets: [...subnets],
-        robots: found,
-      });
+      return typeof envelope.value === "string" ? envelope.value : raw;
     };
 
     this.runtime = new MobileRuntime(this.vault, () => {}, {

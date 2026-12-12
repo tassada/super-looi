@@ -333,7 +333,12 @@ export function BodySpaceView(props: {
     try {
       const res = await props.store.x5Mgmt.navGoto({ place_name: placeName });
       if (res.ok && res.data?.ok !== false && res.data?.accepted !== false) {
-        showMgmtBanner(`正在前往「${placeName}」（已自动切至巡航定位）`);
+        const warn = String(res.data?.warning ?? res.data?.blocker_label ?? "").trim();
+        showMgmtBanner(
+          warn
+            ? `正在前往「${placeName}」（注意：${warn}）`
+            : `正在前往「${placeName}」（已自动切至巡航定位）`,
+        );
       } else {
         showMgmtBanner(formatX5ErrorMessage(res, "前往地点未受理"));
       }
@@ -349,7 +354,12 @@ export function BodySpaceView(props: {
     try {
       const res = await props.store.x5Mgmt.navGoto({ x, y });
       if (res.ok && res.data?.ok !== false && res.data?.accepted !== false) {
-        showMgmtBanner(`已出发前往 (${x.toFixed(2)}, ${y.toFixed(2)})`);
+        const warn = String(res.data?.warning ?? res.data?.blocker_label ?? "").trim();
+        showMgmtBanner(
+          warn
+            ? `已出发前往 (${x.toFixed(2)}, ${y.toFixed(2)})（注意：${warn}）`
+            : `已出发前往 (${x.toFixed(2)}, ${y.toFixed(2)})`,
+        );
       } else {
         showMgmtBanner(formatX5ErrorMessage(res, "点图导航未受理"));
       }
@@ -890,6 +900,26 @@ export function BodySpaceView(props: {
                   </Button>
                 </If>
               </View>
+              <If
+                when={
+                  isX5Ws() &&
+                  Boolean(mapSnapshot()?.blocker_label) &&
+                  !(
+                    mapSnapshot()?.active_mode === "IDLE" &&
+                    mapSnapshot()?.blocker === "v2_shm_permit_blocked"
+                  )
+                }
+              >
+                <View
+                  testID="body-map-blocker-pill-hidden"
+                  class="rounded-xl bg-amber-500/20 border border-amber-400/60 px-2.5 py-1"
+                  style={{ pointerEvents: "auto" }}
+                >
+                  <Text class="text-amber-200 text-[11px] font-medium" style={{ numberOfLines: 2 }}>
+                    {`⚠ ${mapSnapshot()?.blocker_label ?? ""}`}
+                  </Text>
+                </View>
+              </If>
               <If when={mgmtBanner() !== null}>
                 <View
                   class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
@@ -972,6 +1002,25 @@ export function BodySpaceView(props: {
                 </Text>
               </If>
             </View>
+            <If
+              when={
+                isX5Ws() &&
+                Boolean(mapSnapshot()?.blocker_label) &&
+                !(
+                  mapSnapshot()?.active_mode === "IDLE" &&
+                  mapSnapshot()?.blocker === "v2_shm_permit_blocked"
+                )
+              }
+            >
+              <View
+                testID="body-map-blocker-pill"
+                class="rounded-lg bg-amber-500/20 border border-amber-400/60 px-2 py-1 mt-0.5"
+              >
+                <Text class="text-amber-200 text-[11px] font-medium" style={{ numberOfLines: 2 }}>
+                  {`⚠ ${mapSnapshot()?.blocker_label ?? ""}`}
+                </Text>
+              </View>
+            </If>
           </View>
 
           {/* Empty-Map Onboarding Banner (compact 2-level hierarchy) */}
