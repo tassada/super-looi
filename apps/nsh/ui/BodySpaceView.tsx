@@ -83,9 +83,9 @@ const PRIMARY_MODES: ReadonlyArray<{ readonly id: string; readonly label: string
 
 const MODE_DISPLAY_NAMES: Record<string, string> = {
   COMPANION_INTERACT: "伴侣互动",
-  LIFELONG_EXPLORE_EXHAUSTIVE: "自动建图（全覆盖）",
-  LIFELONG_EXPLORE_REIMPL: "自动建图（前沿）",
-  LIFELONG_EXPLORE: "自动建图（原厂）",
+  LIFELONG_EXPLORE_EXHAUSTIVE: "全屋精扫巡游",
+  LIFELONG_EXPLORE_REIMPL: "快速轮廓建图",
+  LIFELONG_EXPLORE: "原厂自动建图",
   MANUAL_MAP: "手动遥控建图",
   NAV_LOCALIZE: "巡航导航",
   IDLE: "待机锁轮",
@@ -984,13 +984,23 @@ export function BodySpaceView(props: {
               <Text class="text-stage-fg text-xs font-semibold">{t("emptyMapTitle")}</Text>
               <View class="flex-row items-center gap-2">
                 <Button
+                  testID="body-start-fast-contour-map"
+                  disabled={mgmtBusy()}
+                  onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
+                  class="flex-1 min-h-9 px-2 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-primary-foreground text-[11px] font-semibold">
+                    快速建图
+                  </Text>
+                </Button>
+                <Button
                   testID="body-start-auto-explore"
                   disabled={mgmtBusy()}
                   onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
-                  class="flex-1 min-h-9 px-2.5 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+                  class="flex-1 min-h-9 px-2 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
                 >
                   <Text class="text-primary-foreground text-[11px] font-semibold">
-                    自动探索建图
+                    全屋精扫
                   </Text>
                 </Button>
                 <Button
@@ -1301,14 +1311,35 @@ export function BodySpaceView(props: {
                     </View>
                     <View class="flex-row items-center gap-1.5">
                       <Button
+                        testID="body-quick-mode-LIFELONG_EXPLORE_REIMPL"
+                        selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"}
+                        disabled={!status().connected || mgmtBusy()}
+                        onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
+                        class={
+                          currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
+                            ? "flex-1 h-7 px-1.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                            : "flex-1 h-7 px-1.5 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                        }
+                      >
+                        <Text
+                          class={
+                            currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
+                              ? "text-primary-foreground text-[10px] font-semibold"
+                              : "text-stage-fg text-[10px] font-medium"
+                          }
+                        >
+                          快速轮廓
+                        </Text>
+                      </Button>
+                      <Button
                         testID="body-quick-mode-LIFELONG_EXPLORE_EXHAUSTIVE"
                         selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE_EXHAUSTIVE"}
                         disabled={!status().connected || mgmtBusy()}
                         onPress={() => void switchRobotMode("LIFELONG_EXPLORE_EXHAUSTIVE")}
                         class={
                           currentMode().toUpperCase() === "LIFELONG_EXPLORE_EXHAUSTIVE"
-                            ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
-                            : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                            ? "flex-1 h-7 px-1.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                            : "flex-1 h-7 px-1.5 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
                         }
                       >
                         <Text
@@ -1318,7 +1349,7 @@ export function BodySpaceView(props: {
                               : "text-stage-fg text-[10px] font-medium"
                           }
                         >
-                          自动建图
+                          全屋精扫
                         </Text>
                       </Button>
                       <Button
@@ -1328,8 +1359,8 @@ export function BodySpaceView(props: {
                         onPress={() => void switchRobotMode("MANUAL_MAP")}
                         class={
                           currentMode().toUpperCase() === "MANUAL_MAP"
-                            ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
-                            : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
+                            ? "flex-1 h-7 px-1.5 rounded-lg bg-primary items-center justify-center active:opacity-75"
+                            : "flex-1 h-7 px-1.5 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
                         }
                       >
                         <Text
@@ -1345,27 +1376,6 @@ export function BodySpaceView(props: {
                     </View>
                     <If when={advancedMappingOpen()}>
                       <View class="flex-row items-center gap-1.5">
-                        <Button
-                          testID="body-quick-mode-LIFELONG_EXPLORE_REIMPL"
-                          selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"}
-                          disabled={!status().connected || mgmtBusy()}
-                          onPress={() => void switchRobotMode("LIFELONG_EXPLORE_REIMPL")}
-                          class={
-                            currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
-                              ? "flex-1 h-7 px-2 rounded-lg bg-primary items-center justify-center active:opacity-75"
-                              : "flex-1 h-7 px-2 rounded-lg bg-stage-bg border border-stage-pill-border items-center justify-center active:opacity-75 disabled:opacity-40"
-                          }
-                        >
-                          <Text
-                            class={
-                              currentMode().toUpperCase() === "LIFELONG_EXPLORE_REIMPL"
-                                ? "text-primary-foreground text-[10px] font-semibold"
-                                : "text-stage-pill-muted text-[10px] font-medium"
-                            }
-                          >
-                            自研前沿算法
-                          </Text>
-                        </Button>
                         <Button
                           testID="body-quick-mode-LIFELONG_EXPLORE"
                           selected={currentMode().toUpperCase() === "LIFELONG_EXPLORE"}
@@ -1384,7 +1394,7 @@ export function BodySpaceView(props: {
                                 : "text-stage-pill-muted text-[10px] font-medium"
                             }
                           >
-                            原厂探索算法
+                            原厂自动建图
                           </Text>
                         </Button>
                       </View>
