@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { COMPANION_IDENTITY, companionDefaultPersonaEn } from "@super-looi/contracts";
 
 export type RealtimeProviderId = "doubao" | "openai" | "moss" | (string & {});
 export type VoiceToolSchema = { type: "function"; name: string; description: string; parameters: Record<string, unknown> };
@@ -420,8 +421,7 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
 export function createMossLiveProtocol(options: { instructions?: string; model?: string; baseUrl?: string; personaPrompt?: string } = {}): RealtimeProtocolAdapter {
   const model = options.model || "moss-live-1.1";
   const defaultPersonaPrompt =
-    options.personaPrompt ||
-    "You are LOOI, a playful, warm, and capable desktop robot companion.";
+    options.personaPrompt || companionDefaultPersonaEn();
   const truncatedPersonaPrompt = truncateUnicode(defaultPersonaPrompt, 8000);
   let pendingHandshake: {
     tools: VoiceToolSchema[];
@@ -633,7 +633,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             action: "session.update",
             session: {
               persona: {
-                name: "LOOI",
+                name: COMPANION_IDENTITY.enName,
                 prompt: truncatedPersonaPrompt,
               },
               instructions: truncateUnicode(pendingHandshake.instructions, 16000),

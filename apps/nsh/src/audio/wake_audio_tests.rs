@@ -73,7 +73,7 @@ impl KwsBackend for MockKws {
         self.calls += 1;
         if self.calls == self.trigger_on_call {
             Some(kws::KwsDetection {
-                word: "Hey_LOOI".into(),
+                word: "小嘀小嘀".into(),
                 start_time_sec: Some(self.start_sec),
                 end_time_sec: Some(self.end_sec),
             })
@@ -150,7 +150,7 @@ fn kws_publishes_wake_word_immediately_while_doa_computes_async() {
 
     let mut audio = bridge_tests::test_audio(shared.clone(), true);
     let st = audio.status();
-    assert_eq!(st.wake_word, "Hey_LOOI");
+    assert_eq!(st.wake_word, "小嘀小嘀");
     assert_eq!(st.wake_seq, 1);
     assert!(
         st.wake_doa.is_none(),
@@ -386,7 +386,7 @@ fn shared_wake_ring_push_does_not_block_on_shared_audio_mutex_and_kws_follows_ac
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(hit_word, "Hey_LOOI");
+    assert_eq!(hit_word, "小嘀小嘀");
     worker.stop(&shared2);
 }
 

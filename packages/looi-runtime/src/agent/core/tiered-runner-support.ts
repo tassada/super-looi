@@ -1,5 +1,6 @@
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
+import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import {
   compact,
   SessionManager,
@@ -342,7 +343,7 @@ export function createIsolatedSubtaskRunner(input: {
                   ? " Native `web_search` is available for live web lookups."
                   : "";
               event.systemPromptOptions.customPrompt =
-                `You are an isolated Super LOOI subagent. Complete only the delegated objective accurately using the provided context and tools.${searchHint}${webHint} Do not assume hidden parent chat history, and report real tool or failure details transparently.`;
+                `You are an isolated ${COMPANION_IDENTITY.enName} subagent. Complete only the delegated objective accurately using the provided context and tools.${searchHint}${webHint} Do not assume hidden parent chat history, and report real tool or failure details transparently.`;
               return undefined;
             });
             if (subagentWebSearch) {

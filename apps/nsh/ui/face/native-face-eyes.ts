@@ -1,4 +1,9 @@
-import type { CanvasNumber, CanvasPaint, CanvasRenderingContext2D } from "nsh";
+import {
+  Animated,
+  type CanvasNumber,
+  type CanvasPaint,
+  type CanvasRenderingContext2D,
+} from "nsh";
 import type { EyeSpec } from "../face-recipes";
 import {
   addCanvasNumbers,
@@ -9,6 +14,23 @@ import {
   type NativeFaceChannels,
 } from "./native-face-motion";
 import { clamp, type TintPalette } from "./palette";
+
+/**
+ * Exact concentric proportions sampled from the Deepano circular eye mark:
+ * outer purple ring (1.000R) -> pure white sclera (0.664R) -> cyan-blue iris (0.449R)
+ * with a white circular catchlight cut cleanly into the upper-left edge of the iris.
+ * Max iris gaze travel (9, 8.5) keeps the catchlight fully inside the sclera ring
+ * even at extreme diagonal gaze.
+ */
+export const DEEPANO_EYE_GEOMETRY = {
+  scleraRatio: 0.664,
+  irisRatio: 0.449,
+  catchlightOffsetXRatio: -0.238,
+  catchlightOffsetYRatio: -0.238,
+  catchlightRadiusRatio: 0.154,
+  irisGazeMaxX: 9,
+  irisGazeMaxY: 8.5,
+} as const;
 
 export function fillLocalCircle(
   cx: CanvasRenderingContext2D,
@@ -102,7 +124,7 @@ function drawLocalSpiral(
 
 export function drawLocalOrbLayer(
   cx: CanvasRenderingContext2D,
-  isCoralTint: boolean,
+  _isCoralTint: boolean,
   palette: TintPalette,
   rippleRings: number,
   rippleFade: CanvasNumber,
@@ -140,12 +162,30 @@ export function drawLocalOrbLayer(
     }
   }
 
-  const orb = cx.createRadialGradient(0, 0, 0, 0, 0, radius);
-  orb.addColorStop(0, palette.core);
-  orb.addColorStop(isCoralTint ? 0.78 : 0.84, palette.mid);
-  orb.addColorStop(1, palette.edge);
-  cx.fillStyle = orb;
+  // Deepano concentric circular eye: outer ring -> white sclera -> gaze-tracking cyan iris + upper-left white catchlight
+  cx.fillStyle = palette.ring;
   fillLocalCircle(cx, radius);
+
+  cx.fillStyle = palette.sclera;
+  fillLocalCircle(cx, radius * DEEPANO_EYE_GEOMETRY.scleraRatio);
+
+  const irisDx = Animated.multiply(channels.gazeX, DEEPANO_EYE_GEOMETRY.irisGazeMaxX);
+  const irisDy = Animated.multiply(channels.gazeY, -DEEPANO_EYE_GEOMETRY.irisGazeMaxY);
+  cx.save();
+  cx.translate(irisDx, irisDy);
+  cx.fillStyle = palette.iris;
+  fillLocalCircle(cx, radius * DEEPANO_EYE_GEOMETRY.irisRatio);
+  cx.fillStyle = palette.catchlight;
+  cx.beginPath();
+  cx.arc(
+    radius * DEEPANO_EYE_GEOMETRY.catchlightOffsetXRatio,
+    radius * DEEPANO_EYE_GEOMETRY.catchlightOffsetYRatio,
+    radius * DEEPANO_EYE_GEOMETRY.catchlightRadiusRatio,
+    0,
+    Math.PI * 2,
+  );
+  cx.fill();
+  cx.restore();
 }
 
 export function drawLocalSingleEye(

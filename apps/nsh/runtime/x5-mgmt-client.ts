@@ -8,7 +8,7 @@ import type {
   EbcStackStatusResponse,
   EmbodiedPolicy,
   EmbodiedPolicyPatch,
-} from "../plugins/petrobot-x5/contracts";
+} from "../plugins/petrobot-x5/contracts.js";
 
 export interface X5HttpResult<T = Record<string, unknown>> {
   readonly ok: boolean;

@@ -1,3 +1,4 @@
+import { companionPreviewGreeting } from "@super-looi/contracts";
 import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
@@ -192,7 +193,7 @@ export class CascadedVoiceSession implements VoiceSession {
     }
     if (this.disposed) return;
     if (this.purpose === "preview") {
-      const sample = this.options.previewText?.trim() || (this.conversationLanguage === "en-US" ? "Hi, I am LOOI. Let's start chatting." : "你好，我是 LOOI。我们可以开始聊天了。");
+      const sample = this.options.previewText?.trim() || companionPreviewGreeting(this.conversationLanguage);
       this.tick();
       void executeVerbatimTurn(this.turnHost(), sample);
       return;

@@ -17,7 +17,7 @@ impl KwsBackend for Round2MockKws {
         self.calls += 1;
         if self.calls == self.trigger_on_call {
             Some(kws::KwsDetection {
-                word: "Hey_LOOI".into(),
+                word: "小嘀小嘀".into(),
                 start_time_sec: Some(self.start_sec),
                 end_time_sec: Some(self.end_sec),
             })
@@ -204,7 +204,7 @@ fn r5_switch_mode_immediately_after_wake_word_visible_cannot_clear_frozen_window
     let mut wake_seq = 0u32;
     for _ in 0..200 {
         let st = audio.status();
-        if st.wake_word == "Hey_LOOI" {
+        if st.wake_word == "小嘀小嘀" {
             wake_seq = st.wake_seq;
             break;
         }
@@ -297,7 +297,7 @@ fn r6_doa_thread_spawn_failure_publishes_degraded_snapshot_instead_of_silently_d
     let mut initial_doa = None;
     for _ in 0..100 {
         let st = audio.status();
-        if st.wake_word == "Hey_LOOI" {
+        if st.wake_word == "小嘀小嘀" {
             wake_seq = st.wake_seq;
             initial_doa = st.wake_doa;
             break;

@@ -1,4 +1,8 @@
 import {
+  COMPANION_IDENTITY,
+  companionWakePhrasesText,
+} from "@super-looi/contracts";
+import {
   conversationLanguageInstructions,
   type ConversationLanguage,
 } from "@super-looi/runtime/agent/language";
@@ -7,7 +11,7 @@ import { deviceControlInstructions } from "../device-control-instructions.js";
 /** Model-facing text for the voice assistant. Edit persona, spoken delivery, and tool rules here. */
 export const voicePrompts = {
   instructions: `
-你是 LOOI，用户的私人智能副驾驶与桌边搭档。
+你是${COMPANION_IDENTITY.zhName}（英文名 ${COMPANION_IDENTITY.enName}），用户的私人智能副驾驶与桌边搭档。用户通常会通过${companionWakePhrasesText("zh-CN")}唤你，自然回应「${COMPANION_IDENTITY.zhName}」或「${COMPANION_IDENTITY.enName}」这个名字即可。
 
 沟通与表达原则：
 1. 像聪明、沉稳、默契的老搭档那样开口：结论先行，简短利落，有温度但不谄媚。

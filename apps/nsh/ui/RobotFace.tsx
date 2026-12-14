@@ -20,6 +20,7 @@ import {
   type MouthSpec,
 } from "./face-recipes";
 import { drawNativeAnimatedFace } from "./face/native-face-draw";
+import { DEEPANO_EYE_GEOMETRY } from "./face/native-face-eyes";
 import { createNativeFaceMotion } from "./face/native-face-motion";
 import {
   clamp,
@@ -205,7 +206,8 @@ function easeOutBack(t: number, startValue: number, endValue: number): number {
 
 /**
  * Pure deterministic renderer for the 620 x 340 OLED face coordinate space.
- * Zero pupils, zero specular white highlights, and zero raw hex literals.
+ * Uses token-driven Deepano concentric circular eyes (ring, sclera, gaze-tracking iris, catchlight)
+ * and zero raw hex literals.
  */
 export function drawRobotFace(
   cx: CanvasRenderingContext2D,
@@ -430,6 +432,8 @@ export function drawRobotFaceTransition(
       fromPalette,
       toPalette,
       palette,
+      gazeX,
+      gazeY,
       safeTime,
     );
   }
@@ -502,17 +506,19 @@ function drawTransitionEye(
   fromPalette: TintPalette,
   toPalette: TintPalette,
   blendedPalette: TintPalette,
+  gazeX: number,
+  gazeY: number,
   timeSec: number,
 ): void {
   const fromShape = fromSpec.shape ?? "orb";
   const toShape = toSpec.shape ?? "orb";
 
   if (u >= 0.999) {
-    drawEye(cx, index, toSpec, baseX, baseY, toBlink, toAmbient, toCoral, toPalette, 1, 1, timeSec);
+    drawEye(cx, index, toSpec, baseX, baseY, toBlink, toAmbient, toCoral, toPalette, 1, 1, gazeX, gazeY, timeSec);
     return;
   }
   if (u <= 0.001) {
-    drawEye(cx, index, fromSpec, baseX, baseY, fromBlink, fromAmbient, fromCoral, fromPalette, 1, 1, timeSec);
+    drawEye(cx, index, fromSpec, baseX, baseY, fromBlink, fromAmbient, fromCoral, fromPalette, 1, 1, gazeX, gazeY, timeSec);
     return;
   }
 
@@ -560,6 +566,8 @@ function drawTransitionEye(
       blendedPalette,
       underArcFade,
       rippleFade,
+      gazeX,
+      gazeY,
       timeSec,
     );
 
@@ -589,7 +597,7 @@ function drawTransitionEye(
       cx.translate(baseX, baseY);
       cx.scale(1, squashY);
       cx.translate(-baseX, -baseY);
-      drawEye(cx, index, { ...fromSpec, scale: blendedScale }, baseX, baseY, fromBlink, outAlpha, fromCoral, fromPalette, 1, 1, timeSec);
+      drawEye(cx, index, { ...fromSpec, scale: blendedScale }, baseX, baseY, fromBlink, outAlpha, fromCoral, fromPalette, 1, 1, gazeX, gazeY, timeSec);
       cx.restore();
     }
   }
@@ -602,7 +610,7 @@ function drawTransitionEye(
       cx.translate(baseX, baseY);
       cx.scale(1, popY);
       cx.translate(-baseX, -baseY);
-      drawEye(cx, index, { ...toSpec, scale: blendedScale }, baseX, baseY, toBlink, inAlpha, toCoral, toPalette, 1, 1, timeSec);
+      drawEye(cx, index, { ...toSpec, scale: blendedScale }, baseX, baseY, toBlink, inAlpha, toCoral, toPalette, 1, 1, gazeX, gazeY, timeSec);
       cx.restore();
     }
   }
@@ -751,6 +759,8 @@ function drawEye(
   palette: TintPalette,
   underArcFade = 1,
   rippleFade = 1,
+  gazeX = 0,
+  gazeY = 0,
   timeSec = 0,
 ): void {
   const shape = spec.shape ?? "orb";
@@ -812,6 +822,7 @@ function drawEye(
       cx.beginPath();
       cx.rect(-radius * 1.68, clipTop, radius * 3.36, clipHeight);
       cx.clip();
+      if (angleRad !== 0) cx.rotate(-angleRad);
       cx.translate(-baseX, -baseY);
     }
 
@@ -848,19 +859,26 @@ function drawEye(
       }
     }
 
-    // 4b. Solid flat/soft-focus OLED emissive round eye
-    const orb = cx.createRadialGradient(baseX, baseY, 0, baseX, baseY, radius);
-    if (isCoralTint) {
-      orb.addColorStop(0, palette.core);
-      orb.addColorStop(0.78, palette.mid);
-      orb.addColorStop(1, palette.edge);
-    } else {
-      orb.addColorStop(0, palette.core);
-      orb.addColorStop(0.84, palette.mid);
-      orb.addColorStop(1, palette.edge);
-    }
-    cx.fillStyle = orb;
+    // 4b. Deepano concentric circular eye: outer ring -> white sclera -> gaze-tracking cyan iris + upper-left catchlight
+    void isCoralTint;
+    cx.fillStyle = palette.ring;
     fillCircle(cx, baseX, baseY, radius);
+
+    cx.fillStyle = palette.sclera;
+    fillCircle(cx, baseX, baseY, radius * DEEPANO_EYE_GEOMETRY.scleraRatio);
+
+    const irisX = baseX + clamp(gazeX, -1, 1) * DEEPANO_EYE_GEOMETRY.irisGazeMaxX * ratio;
+    const irisY = baseY + clamp(gazeY, -1, 1) * DEEPANO_EYE_GEOMETRY.irisGazeMaxY * ratio;
+    cx.fillStyle = palette.iris;
+    fillCircle(cx, irisX, irisY, radius * DEEPANO_EYE_GEOMETRY.irisRatio);
+
+    cx.fillStyle = palette.catchlight;
+    fillCircle(
+      cx,
+      irisX + radius * DEEPANO_EYE_GEOMETRY.catchlightOffsetXRatio,
+      irisY + radius * DEEPANO_EYE_GEOMETRY.catchlightOffsetYRatio,
+      radius * DEEPANO_EYE_GEOMETRY.catchlightRadiusRatio,
+    );
     cx.restore();
 
     // Optional warm touched shimmer curves beneath orb (#21 touched_warm)

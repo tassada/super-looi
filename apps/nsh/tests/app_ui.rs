@@ -88,7 +88,7 @@ fn face_and_management_spaces_work_with_private_app_storage() -> Result<(), Stri
     }
     app.scroll("voice-configuration", Points(320.0))?;
     app.press("wake-toggle")?;
-    app.wait_for("Hey LOOI 自动唤醒")?;
+    app.wait_for("小嘀自动唤醒")?;
 
     app.press("nav-body")?;
     for label in [

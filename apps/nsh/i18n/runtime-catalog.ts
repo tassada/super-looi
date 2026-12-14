@@ -1,3 +1,8 @@
+import { COMPANION_IDENTITY } from "@super-looi/contracts";
+
+const ZH_NAME = COMPANION_IDENTITY.zhName;
+const EN_NAME = COMPANION_IDENTITY.enName;
+
 export const runtimeZh = {
   "runtimeOfficialApiChatgptSubscription": "官方 API / ChatGPT 订阅",
   "runtimeKimiCodeSubscription": "Kimi Code (会员订阅)",
@@ -41,7 +46,7 @@ export const runtimeZh = {
   "runtimeDeclinedByUser": "用户拒绝",
   "runtimeVoiceTaskAwaitingApproval": "语音任务待确认",
   "runtimeConnectingLive": "LIVE 连接中",
-  "runtimeLooiIsSpeaking": "LOOI 说话中",
+  "runtimeLooiIsSpeaking": `${ZH_NAME}说话中`,
   "runtimeVoiceMuted": "语音已静音",
   "runtimeListeningLive": "实时聆听中",
   "runtimeNewConversationStarted": "新对话已开始",
@@ -157,7 +162,7 @@ export const runtimeEn: Record<keyof typeof runtimeZh, string> = {
   "runtimeDeclinedByUser": "Declined by user",
   "runtimeVoiceTaskAwaitingApproval": "Voice task awaiting approval",
   "runtimeConnectingLive": "Connecting LIVE",
-  "runtimeLooiIsSpeaking": "LOOI is speaking",
+  "runtimeLooiIsSpeaking": `${EN_NAME} is speaking`,
   "runtimeVoiceMuted": "Voice muted",
   "runtimeListeningLive": "Listening live",
   "runtimeNewConversationStarted": "New conversation started",

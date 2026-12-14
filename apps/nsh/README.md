@@ -69,7 +69,7 @@ pnpm --filter @super-looi/nsh test:ui:android
 pnpm --filter @super-looi/nsh ios --device "<IPHONE_UDID>"
 ```
 
-在「模型 → 语音模型」空间中可直接切换 `doubao`（豆包 Duplex V3）、`moss`（MOSS-Live）、`openai`（OpenAI Realtime）或 `cascaded`（端侧 SenseVoiceSmall + LLM + TTS）并保存对应凭证，无需修改 `.env` 重建。Hey LOOI 自动唤醒默认开启（仍可在管理页手动关闭）。前台待机时，Rust 音频线程把 16 kHz PCM 交给本机 sherpa-onnx KWS 工作线程；命中后沿用同一硬件音频流建立会话，播放就绪双音，再开始上行。会话在回复真正播完后继续聆听，12 秒无人说话便关闭连接并回到本地待机。进入后台或米家登录时停止麦克风，返回前台后恢复已启用的自动唤醒。
+在「模型 → 语音模型」空间中可直接切换 `doubao`（豆包 Duplex V3）、`moss`（MOSS-Live）、`openai`（OpenAI Realtime）或 `cascaded`（端侧 SenseVoiceSmall + LLM + TTS）并保存对应凭证，无需修改 `.env` 重建。小嘀自动唤醒默认开启（支持「小嘀小嘀」「小嘀你好」「你好小嘀」「小嘀同学」「小嘀在吗」「Hey 小嘀」「Hi 小嘀」，仍可在管理页手动关闭）。前台待机时，Rust 音频线程把 16 kHz PCM 交给本机 sherpa-onnx KWS 工作线程；命中后沿用同一硬件音频流建立会话，播放就绪双音，再开始上行。会话在回复真正播完后继续聆听，12 秒无人说话便关闭连接并回到本地待机。进入后台或米家登录时停止麦克风，返回前台后恢复已启用的自动唤醒。
 
 移动端构建自动运行 `scripts/prepare-sherpa-kws.mjs`，固定使用 sherpa-onnx v2.0.3 与中英双语 KWS 模型，缓存于 `~/.cache/super-looi/sherpa-onnx/v2.0.3/`。iOS 真机与模拟器静态链接模型推理库；Android APK 注入对应 ABI 的两个动态库并保持 16 KB 对齐。`test:wake:ios` 在模拟器上加载真实模型，检查待机、切流与提示音。
 

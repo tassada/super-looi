@@ -11,6 +11,10 @@ export interface TintPalette {
   core: string;
   mid: string;
   edge: string;
+  ring: string;
+  sclera: string;
+  iris: string;
+  catchlight: string;
   haloCore: string;
   haloMid: string;
   haloLow: string;
@@ -92,6 +96,10 @@ export function mixTintPalette(
     core: mixCssColor(a.core, b.core, t),
     mid: mixCssColor(a.mid, b.mid, t),
     edge: mixCssColor(a.edge, b.edge, t),
+    ring: mixCssColor(a.ring, b.ring, t),
+    sclera: mixCssColor(a.sclera, b.sclera, t),
+    iris: mixCssColor(a.iris, b.iris, t),
+    catchlight: mixCssColor(a.catchlight, b.catchlight, t),
     haloCore: mixCssColor(a.haloCore, b.haloCore, t),
     haloMid: mixCssColor(a.haloMid, b.haloMid, t),
     haloLow: mixCssColor(a.haloLow, b.haloLow, t),
@@ -104,6 +112,8 @@ export function resolveTintPalette(
   tint: FaceTint,
   resolveToken: TokenResolver,
 ): TintPalette {
+  const sclera = resolveToken("eye-sclera");
+  const defaultRing = resolveToken("eye-ring");
   switch (tint) {
     case "coral": {
       const zero = resolveToken("alarmed-zero");
@@ -111,6 +121,10 @@ export function resolveTintPalette(
         core: resolveToken("alarmed-highlight"),
         mid: resolveToken("destructive"),
         edge: resolveToken("alarmed-rim"),
+        ring: resolveToken("alarmed-rim"),
+        sclera,
+        iris: resolveToken("destructive"),
+        catchlight: sclera,
         haloCore: resolveToken("alarmed-halo"),
         haloMid: zero,
         haloLow: zero,
@@ -124,6 +138,10 @@ export function resolveTintPalette(
         core: resolveToken("face-ivory-core"),
         mid: resolveToken("face-ivory-core"),
         edge: resolveToken("face-ivory-edge"),
+        ring: resolveToken("eye-ring-bright"),
+        sclera,
+        iris: resolveToken("eye-iris-bright"),
+        catchlight: sclera,
         haloCore: resolveToken("face-ivory-halo"),
         haloMid: resolveToken("halo-mid"),
         haloLow: resolveToken("halo-low"),
@@ -137,6 +155,10 @@ export function resolveTintPalette(
         core: resolveToken("face-amber-core"),
         mid: resolveToken("face-amber-core"),
         edge: resolveToken("face-amber-edge"),
+        ring: defaultRing,
+        sclera,
+        iris: resolveToken("face-amber-edge"),
+        catchlight: sclera,
         haloCore: resolveToken("face-amber-halo"),
         haloMid: zero,
         haloLow: zero,
@@ -150,6 +172,10 @@ export function resolveTintPalette(
         core: resolveToken("face-sage-core"),
         mid: resolveToken("face-sage-core"),
         edge: resolveToken("face-sage-edge"),
+        ring: defaultRing,
+        sclera,
+        iris: resolveToken("face-sage-edge"),
+        catchlight: sclera,
         haloCore: resolveToken("face-sage-halo"),
         haloMid: zero,
         haloLow: zero,
@@ -163,6 +189,10 @@ export function resolveTintPalette(
         core: resolveToken("face-rose-core"),
         mid: resolveToken("face-rose-core"),
         edge: resolveToken("face-rose-edge"),
+        ring: defaultRing,
+        sclera,
+        iris: resolveToken("face-rose-edge"),
+        catchlight: sclera,
         haloCore: resolveToken("face-rose-halo"),
         haloMid: zero,
         haloLow: zero,
@@ -176,6 +206,10 @@ export function resolveTintPalette(
         core: resolveToken("eye-core"),
         mid: resolveToken("eye-core"),
         edge: resolveToken("eye-edge"),
+        ring: defaultRing,
+        sclera,
+        iris: resolveToken("face-mist-core"),
+        catchlight: sclera,
         haloCore: resolveToken("face-mist-halo"),
         haloMid: zero,
         haloLow: zero,
@@ -189,6 +223,10 @@ export function resolveTintPalette(
         core: resolveToken("eye-core"),
         mid: resolveToken("eye-core"),
         edge: resolveToken("eye-edge"),
+        ring: defaultRing,
+        sclera,
+        iris: resolveToken("eye-iris"),
+        catchlight: sclera,
         haloCore: resolveToken("eye-halo"),
         haloMid: resolveToken("halo-mid"),
         haloLow: resolveToken("halo-low"),

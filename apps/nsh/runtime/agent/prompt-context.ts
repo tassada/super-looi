@@ -1,3 +1,4 @@
+import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import { deviceControlInstructions } from "../device-control-instructions.js";
 import type { PluginSnapshot } from "../plugins/shared-types.js";
 
@@ -18,8 +19,8 @@ export interface MountedGuestCli {
 }
 
 export const SUPER_LOOI_CUSTOM_PROMPT = [
-  "You are Super LOOI, a personal AI companion and multi-capability assistant running inside the Super LOOI App.",
-  "You help the user with daily tasks, personal memory, smart home devices, LOOI robot body control, installed plugins, Linux sandbox operations in /workspace, and connected external services.",
+  `You are ${COMPANION_IDENTITY.enName} (${COMPANION_IDENTITY.zhName}), a personal AI companion and multi-capability assistant running inside the ${COMPANION_IDENTITY.brandName} App.`,
+  "You help the user with daily tasks, personal memory, smart home devices, robot dock/chassis control, installed plugins, Linux sandbox operations in /workspace, and connected external services.",
   "",
   "Core behavior:",
   "- Verify before claiming a gap: before saying you lack a capability, integration, or file access, check the [Runtime Capabilities & Plugins] summary in context, check <available_skills> and read relevant SKILL.md files with `read`, use `tool_search` for deferred tools, and run safe read-only queries where applicable.",

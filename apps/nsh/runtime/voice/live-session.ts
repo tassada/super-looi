@@ -5,6 +5,10 @@ import { handleTurnEvent, publishHistory, enterSpeaking } from "./live-turn-even
 import { tick, scheduleTick, sendAudio, pauseTurnTimers, startIdleTimer, startAwaitingTimer, startUserSpeakingWatchdog, remainingSilenceMs, resumeWaiting, clearTimers } from "./live-tick.js";
 import type { LiveVoiceSessionOptions } from "./live-options.js";
 export type { LiveVoiceSessionOptions } from "./live-options.js";
+import {
+  COMPANION_IDENTITY,
+  companionPreviewGreeting,
+} from "@super-looi/contracts";
 import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import { type ConversationLanguage } from "@super-looi/runtime/agent/language";
@@ -184,7 +188,7 @@ class SessionRuntime implements VoiceSession {
     });
     this.renderedInstructions = this.renderInstructions();
     this.agent = new RealtimeAgent({
-      name: "LOOI",
+      name: COMPANION_IDENTITY.enName,
       instructions: this.renderedInstructions,
       tools: this.buildSessionTools(options.pluginVoiceTools),
     });
@@ -536,9 +540,7 @@ class SessionRuntime implements VoiceSession {
   previewSample(): string {
     return (
       this.options.previewText?.trim() ||
-      (this.conversationLanguage === "en-US"
-        ? "Hi, I am LOOI. Let's start chatting."
-        : "你好，我是 LOOI。我们可以开始聊天了。")
+      companionPreviewGreeting(this.conversationLanguage)
     );
   }
 
