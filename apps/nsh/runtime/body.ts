@@ -968,7 +968,8 @@ export class BodyRuntime {
       this.greetedInCurrentDockSession ||
       this.closed ||
       !this.foregroundActive ||
-      this.config.mode === "disabled"
+      this.config.mode === "disabled" ||
+      !this.hardwareCapabilities().headPitch
     ) {
       return;
     }

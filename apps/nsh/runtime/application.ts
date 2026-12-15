@@ -407,7 +407,8 @@ export class MobileRuntime {
             ...(context.onShellOutput ? { onShellOutput: context.onShellOutput } : {}),
           });
           const homeEnabled = this.home.configuration().mode !== "disabled";
-          const bodyEnabled = this.body.configuration().mode !== "disabled";
+          const bodyMode = this.body.configuration().mode;
+          const bodyEnabled = bodyMode !== "disabled" && bodyMode !== "x5_ws";
           const scheduleTools = this.schedule.createTaskTools({
             taskId: context.taskId,
             sessionId: context.sessionId,

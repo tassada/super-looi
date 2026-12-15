@@ -385,13 +385,18 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       getState: () => this.ctx.getState().robotState,
       getFaceLease: () => this.ensureFaceLease(),
       getDefaultHfovDeg: () => this.ctx.vision?.cameraHfovDeg?.("front"),
-      sendTurnToBearing: (deltaYawRad) =>
-        this.client.sendWsJson({
+      sendTurnToBearing: (deltaYawRad) => {
+        const bodyMotion = this.ctx.body?.status?.().motion;
+        if (bodyMotion && (bodyMotion.speed !== 0 || bodyMotion.turn !== 0)) {
+          return false;
+        }
+        return this.client.sendWsJson({
           type: "express",
           op: "turn_to_bearing",
           delta_yaw_rad: deltaYawRad,
           speed_scale: this.currentSpeedScale(),
-        }),
+        });
+      },
       onTurnSent: (tsMs) => {
         this.ctx.setState((prev) => ({ ...prev, lastFaceTurnAtMs: tsMs }));
       },
