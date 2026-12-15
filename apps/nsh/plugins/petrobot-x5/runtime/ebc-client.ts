@@ -610,7 +610,6 @@ export class EbcClient {
         ok: true,
         has_map: true,
         unchanged: true,
-        not_modified: true,
         crc: options.sinceCrc,
         crc32: options.sinceCrc,
         status: 304,

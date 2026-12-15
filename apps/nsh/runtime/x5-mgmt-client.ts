@@ -82,7 +82,7 @@ export function mergeMapSnapshot(
   prev: EbcMapSnapshotResponse | null,
   next: EbcMapSnapshotResponse,
 ): EbcMapSnapshotResponse {
-  const isUnchanged = Boolean(next.unchanged || next.not_modified);
+  const isUnchanged = Boolean(next.unchanged);
   if (!isUnchanged || !prev) {
     return next;
   }

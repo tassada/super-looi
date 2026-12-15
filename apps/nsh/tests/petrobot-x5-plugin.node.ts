@@ -46,6 +46,7 @@ import {
   petrobotX5Definition,
 } from "../plugins/petrobot-x5/runtime/index.js";
 import { buildControlLooiBodySchema, createControlLooiBody } from "../runtime/voice/tools/control-looi-body.js";
+import { createVoiceToolDefinitions } from "../runtime/voice/tools/definitions.js";
 import { buildVoiceAmbientContext } from "../runtime/voice/context-brief.js";
 import { voiceInstructions } from "../runtime/voice/prompts.js";
 import { createX5WebSocketFactory } from "../runtime/application.js";
@@ -1696,4 +1697,90 @@ test("iOS QuickJS fix: createX5WebSocketFactory connects BodyRuntime x5_ws witho
   assert.equal(body.status().hardwareCapabilities.headPitch, false);
   assert.equal(body.status().hardwareCapabilities.fillLight, false);
   body.close();
+});
+
+test("Roadtest audit Bucket 4+5: voice omits control_looi_body on x5_ws, local stop triggers estop on accepted=false, unchanged preserves map, joystick suppresses face turn", async () => {
+  const x5VoiceTools = createVoiceToolDefinitions({
+    requestTask: async () => ({ status: "ok" }) as any,
+    controlBody: async () => ({ status: "verified" }) as any,
+    bodyCapabilities: () => ({ headPitch: false, fillLight: false, mapBuilding: true }),
+  });
+  assert.equal(
+    x5VoiceTools.some((t) => t.schema.name === "control_looi_body"),
+    false,
+  );
+
+  const bleVoiceTools = createVoiceToolDefinitions({
+    requestTask: async () => ({ status: "ok" }) as any,
+    controlBody: async () => ({ status: "verified" }) as any,
+    bodyCapabilities: () => ({ headPitch: true, fillLight: true, mapBuilding: false }),
+  });
+  assert.equal(
+    bleVoiceTools.some((t) => t.schema.name === "control_looi_body"),
+    true,
+  );
+
+  const h = createHarness({
+    initialLease: {
+      active: true,
+      holder_client_id: "other-terminal",
+      remaining_sec: 12,
+      ttl_sec: 15,
+    },
+    body: {
+      status: () => ({ motion: { speed: 40, turn: 0 } }) as any,
+      subscribeStatus: () => () => {},
+      pulse: async () => ({ status: "verified" }) as any,
+      acquireServo: async () => ({}) as any,
+    },
+  });
+  await h.plugin.start();
+
+  // Local stop when another client holds lease returns accepted=false -> MUST trigger hardware ESTOP
+  const stopResult = await h.runUserTurnGuard("停下来");
+  assert.equal(stopResult?.decision, "handled");
+  assert.ok(
+    h.httpCalls.some((c) => c.method === "POST" && c.url.endsWith("/api/ebc/v1/estop")),
+    "expected triggerEstop fallback when sendIntent({intent:'idle'}) returns accepted:false",
+  );
+
+  // Active local joystick motion suppresses FaceMicroTurnController wheel turn
+  const wsBefore = h.wsConnections[0]?.sent.length ?? 0;
+  await h.emitCameraFrame({
+    width: 640,
+    height: 480,
+    facing: "front",
+    capturedAtMs: Date.now(),
+    faces: [{ x: 0.1, y: 0.2, width: 0.2, height: 0.2, offsetX: -0.6, offsetY: 0, confidence: 0.95 }],
+  });
+  const wsAfter = h.wsConnections[0]?.sent.slice(wsBefore) ?? [];
+  assert.equal(
+    wsAfter.some((raw) => raw.includes("turn_to_bearing")),
+    false,
+  );
+
+  // HTTP 200 {has_map: true, unchanged: true} must NOT overwrite cached mapSnapshot
+  const clientAny = (h.plugin as any).client;
+  const origGetMap = clientAny.getMapSnapshot.bind(clientAny);
+  let callNum = 0;
+  clientAny.getMapSnapshot = async () => {
+    callNum += 1;
+    if (callNum === 1) {
+      return {
+        ok: true,
+        has_map: true,
+        unchanged: false,
+        crc: 12345,
+        image_data_uri: "data:image/png;base64,AAAA",
+      };
+    }
+    return { ok: true, has_map: true, unchanged: true, crc: 12345 };
+  };
+  await h.plugin.handleCommand({ type: "get_map_snapshot" });
+  assert.equal(h.getState().mapSnapshot?.image_data_uri, "data:image/png;base64,AAAA");
+  await h.plugin.handleCommand({ type: "get_map_snapshot", sinceCrc: "12345" });
+  assert.equal(h.getState().mapSnapshot?.image_data_uri, "data:image/png;base64,AAAA");
+  clientAny.getMapSnapshot = origGetMap;
+
+  await h.plugin.stop();
 });

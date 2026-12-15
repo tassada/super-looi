@@ -795,7 +795,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
           sinceCrc: command.sinceCrc,
           maxDim: command.maxDim,
         });
-        if (!snap.not_modified) {
+        if (!snap.unchanged) {
           this.ctx.setState((prev) => ({ ...prev, mapSnapshot: snap }));
         }
         return this.ctx.getState();
@@ -1076,9 +1076,11 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     lease?.setExpression("interrupted");
     void this.client.sendWsJson({ type: "express", op: "stop" });
     try {
-      await this.client.sendIntent({ intent: "idle" });
+      const stopRes = await this.client.sendIntent({ intent: "idle" });
+      if (stopRes?.accepted === false) {
+        await this.client.triggerEstop().catch(() => {});
+      }
     } catch {
-      // Fallback to ESTOP if intent endpoint is unreachable while robot might be moving.
       await this.client.triggerEstop().catch(() => {});
     }
     return {

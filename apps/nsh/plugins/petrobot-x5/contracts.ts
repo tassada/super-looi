@@ -257,7 +257,7 @@ export interface EbcModeCatalogEntry {
   readonly slam_intent?: string;
   readonly is_mapping?: boolean;
   readonly is_explore?: boolean;
-  readonly allows_companion_motion?: boolean;
+  readonly companion_permitted?: boolean;
 }
 
 export interface EbcMapSnapshotGrid {
@@ -273,7 +273,6 @@ export interface EbcMapSnapshotResponse {
   readonly ok: boolean;
   readonly has_map: boolean;
   readonly unchanged?: boolean;
-  readonly not_modified?: boolean;
   readonly crc?: number | string;
   readonly crc32?: string;
   readonly ts_ms?: number;

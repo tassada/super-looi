@@ -759,10 +759,10 @@ export function BodySpaceView(props: {
     }
     const cur = currentMode().toUpperCase();
     const entry = robotCaps()?.mode_catalog?.find((m) => m.id.toUpperCase() === cur);
-    if (entry && typeof entry.allows_companion_motion === "boolean") {
-      return entry.allows_companion_motion;
+    if (entry && typeof entry.companion_permitted === "boolean") {
+      return entry.companion_permitted;
     }
-    return true;
+    return false;
   };
 
   const activeNavGoal = () => mapSnapshot()?.active_nav_goal ?? null;
