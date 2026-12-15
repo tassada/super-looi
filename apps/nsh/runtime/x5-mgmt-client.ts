@@ -129,31 +129,168 @@ export function getSnapshotCrcToken(snap: EbcMapSnapshotResponse | null | undefi
   return "";
 }
 
+function isTrueMapClear(
+  prev: EbcMapSnapshotResponse | null,
+  next: EbcMapSnapshotResponse,
+): boolean {
+  if (next.transitioning === true) return true;
+  if (next.stack_kind === "OFFLINE") return true;
+  if (prev?.stack_kind && next.stack_kind && prev.stack_kind !== next.stack_kind) {
+    return true;
+  }
+  if (next.has_map === false) {
+    const nodes = typeof next.map_nodes_count === "number" ? next.map_nodes_count : 0;
+    if (nodes <= 0) return true;
+  }
+  return false;
+}
+
 /**
  * Merge a fresh `GET /api/mgmt/v1/map/snapshot` response into the previous cached snapshot.
- * When `unchanged: true` or `not_modified: true`, preserves the cached PNG & grid geometry
- * while overlaying fresh robot pose, active_mode, stack_kind, companion_permitted,
- * active_nav_goal, and places so the map canvas never flashes blank.
+ * Preserves the cached PNG & grid geometry on `unchanged: true` AND on transient RPC misses
+ * (`has_map: false` while `map_nodes_count > 0` and not transitioning), while honoring true
+ * clears (transitioning, OFFLINE, stack_kind change, or genuinely empty DB `map_nodes_count === 0`).
  */
 export function mergeMapSnapshot(
   prev: EbcMapSnapshotResponse | null,
   next: EbcMapSnapshotResponse,
 ): EbcMapSnapshotResponse {
-  const isUnchanged = Boolean(next.unchanged);
-  if (!isUnchanged || !prev) {
+  if (!prev) {
     return next;
   }
-  return {
-    ...prev,
-    ...next,
-    has_map: next.has_map || prev.has_map,
-    grid: next.grid ?? prev.grid,
-    image_mime: next.image_mime ?? prev.image_mime,
-    image_data_uri: next.image_data_uri ?? prev.image_data_uri,
-    image_bytes: next.image_bytes ?? prev.image_bytes,
-    crc: next.crc ?? prev.crc,
-    crc32: next.crc32 ?? prev.crc32,
-  };
+  if (isTrueMapClear(prev, next)) {
+    return next;
+  }
+  const hasPrevMedia = Boolean(prev.has_map && prev.image_data_uri && prev.grid);
+  const isUnchanged = Boolean(next.unchanged);
+  const isTransientRpcMiss =
+    !next.has_map &&
+    typeof next.map_nodes_count === "number" &&
+    next.map_nodes_count > 0 &&
+    !next.transitioning;
+  const isMissingMediaSameCrc =
+    next.has_map &&
+    !next.image_data_uri &&
+    getSnapshotCrcToken(next) !== "" &&
+    getSnapshotCrcToken(next) === getSnapshotCrcToken(prev);
+
+  if (hasPrevMedia && (isUnchanged || isTransientRpcMiss || isMissingMediaSameCrc)) {
+    return {
+      ...prev,
+      ...next,
+      has_map: true,
+      stale: isTransientRpcMiss ? true : next.stale,
+      source: next.source || prev.source,
+      grid: next.grid ?? prev.grid,
+      image_mime: next.image_mime ?? prev.image_mime,
+      image_data_uri: next.image_data_uri ?? prev.image_data_uri,
+      image_bytes: next.image_bytes ?? prev.image_bytes,
+      crc:
+        typeof next.crc === "number" && next.crc !== 0
+          ? next.crc
+          : typeof next.crc === "string" && next.crc.trim() && next.crc.trim() !== "0"
+            ? next.crc
+            : prev.crc,
+      crc32: next.crc32 ?? prev.crc32,
+    };
+  }
+  return next;
+}
+
+/**
+ * Return true iff render-relevant fields differ between two map snapshots.
+ * Ignores volatile polling metadata (`ts_ms`, `unchanged`) so stationary polling
+ * does not trigger redundant full-tree re-renders on iOS.
+ */
+export function hasVisualSnapshotChanged(
+  prev: EbcMapSnapshotResponse | null,
+  next: EbcMapSnapshotResponse,
+): boolean {
+  if (!prev) return true;
+  if (
+    prev.ok !== next.ok ||
+    prev.has_map !== next.has_map ||
+    Boolean(prev.stale) !== Boolean(next.stale) ||
+    Boolean(prev.transitioning) !== Boolean(next.transitioning) ||
+    (prev.source ?? "") !== (next.source ?? "") ||
+    (prev.stack_kind ?? "") !== (next.stack_kind ?? "") ||
+    (prev.active_mode ?? "") !== (next.active_mode ?? "") ||
+    (prev.guard_state ?? "") !== (next.guard_state ?? "") ||
+    (prev.slam_intent ?? "") !== (next.slam_intent ?? "") ||
+    Boolean(prev.companion_permitted) !== Boolean(next.companion_permitted) ||
+    (prev.blocker ?? "") !== (next.blocker ?? "") ||
+    (prev.blocker_label ?? "") !== (next.blocker_label ?? "") ||
+    (prev.near_obstacle_m ?? null) !== (next.near_obstacle_m ?? null) ||
+    (prev.map_nodes_count ?? 0) !== (next.map_nodes_count ?? 0) ||
+    Boolean(prev.is_empty_map) !== Boolean(next.is_empty_map) ||
+    (prev.image_data_uri ?? "") !== (next.image_data_uri ?? "") ||
+    (prev.image_bytes ?? 0) !== (next.image_bytes ?? 0) ||
+    getSnapshotCrcToken(prev) !== getSnapshotCrcToken(next)
+  ) {
+    return true;
+  }
+
+  const pg = prev.grid ?? null;
+  const ng = next.grid ?? null;
+  if (Boolean(pg) !== Boolean(ng)) return true;
+  if (
+    pg &&
+    ng &&
+    (pg.width !== ng.width ||
+      pg.height !== ng.height ||
+      pg.resolution_m !== ng.resolution_m ||
+      pg.origin_x_m !== ng.origin_x_m ||
+      pg.origin_y_m !== ng.origin_y_m ||
+      (pg.origin_yaw_rad ?? 0) !== (ng.origin_yaw_rad ?? 0))
+  ) {
+    return true;
+  }
+
+  const pp = prev.robot_pose ?? null;
+  const np = next.robot_pose ?? null;
+  if (Boolean(pp) !== Boolean(np)) return true;
+  if (
+    pp &&
+    np &&
+    (pp.valid !== np.valid || pp.x !== np.x || pp.y !== np.y || pp.yaw !== np.yaw)
+  ) {
+    return true;
+  }
+
+  const pGoal = prev.active_nav_goal !== undefined ? prev.active_nav_goal : prev.nav_goal ?? null;
+  const nGoal = next.active_nav_goal !== undefined ? next.active_nav_goal : next.nav_goal ?? null;
+  if (Boolean(pGoal) !== Boolean(nGoal)) return true;
+  if (
+    pGoal &&
+    nGoal &&
+    ((pGoal.goal_id ?? "") !== (nGoal.goal_id ?? "") ||
+      (pGoal.status ?? "") !== (nGoal.status ?? "") ||
+      pGoal.x !== nGoal.x ||
+      pGoal.y !== nGoal.y ||
+      pGoal.yaw !== nGoal.yaw ||
+      (pGoal.label ?? "") !== (nGoal.label ?? "") ||
+      (pGoal.name ?? "") !== (nGoal.name ?? ""))
+  ) {
+    return true;
+  }
+
+  const pPlaces = prev.places ?? [];
+  const nPlaces = next.places ?? [];
+  if (pPlaces.length !== nPlaces.length) return true;
+  for (let i = 0; i < pPlaces.length; i += 1) {
+    const a = pPlaces[i];
+    const b = nPlaces[i];
+    if (
+      (a.id ?? "") !== (b.id ?? "") ||
+      a.name !== b.name ||
+      a.x !== b.x ||
+      a.y !== b.y ||
+      a.yaw !== b.yaw
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

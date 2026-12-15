@@ -624,151 +624,101 @@ export function ManagementShell(props: {
 
   return (
     <>
-    <If
-      when={wide()}
-      else={
-        // Handheld portrait layout
-        <View
-          class="flex-1 bg-background"
-        >
-          {/* Top header */}
+      <View
+        class={wide() ? "flex-1 flex-row bg-background" : "flex-1 flex-col bg-background"}
+      >
+        {/* Left Slim Rail (Landscape dock only) */}
+        <If when={wide()}>
           <View
-            class="min-h-12 border-b border-border px-3 py-1.5 flex-row items-center justify-between gap-2 bg-card"
+            class="w-20 bg-sidebar border-r border-border pt-2.5 pb-2.5 items-center justify-between"
             style={{
-              paddingTop: insets().top + 6,
-              paddingLeft: leftInset() + 12,
-              paddingRight: rightInset() + 12,
+              width: 80 + leftInset(),
+              paddingLeft: leftInset(),
+              paddingTop: insets().top + 10,
+              paddingBottom: insets().bottom + 10,
             }}
           >
             <Button
               testID="back-to-face"
               accessibilityLabel={t("backToLooi")}
               onPress={() => props.store.backToFace()}
-              class="min-h-11 px-2.5 rounded-xl bg-stage-bg border border-border flex-row items-center justify-center gap-1 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+              class="w-11 h-11 rounded-xl bg-stage-bg border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
             >
               <View class="w-2 h-2 rounded-full bg-eye-core" />
               <View class="w-2 h-2 rounded-full bg-eye-core" />
             </Button>
-            {renderContextPillBar()}
-            <If
-              when={
-                !(
-                  activeSpace() === "plugins" &&
-                  Boolean(props.store.inspectedPluginId())
-                )
-              }
+
+            <Scroll
+              scrollbar={false}
+              class="w-full flex-1 my-1"
+              contentClass="w-full px-1.5 gap-1 items-center justify-center grow"
             >
-              <IconButton
-                testID="back-btn"
-                icon="back"
-                label={t("back")}
-                kind="outline"
-                onPress={() => props.store.goBack()}
-              />
-            </If>
+              {renderNavButton("models", () => t("models"), "nav-models", true)}
+              {renderNavButton("home", () => t("home"), "nav-home", true)}
+              {renderNavButton("body", () => t("body"), "nav-body", true)}
+              {renderNavButton("tasks", () => t("tasks"), "nav-tasks", true)}
+              {renderNavButton("schedules", () => t("schedules"), "nav-schedules", true)}
+              {renderNavButton("plugins", () => t("plugins"), "nav-plugins", true)}
+              {renderNavButton("settings", () => t("settings"), "nav-settings", true)}
+            </Scroll>
+
+            <View
+              accessibilityLabel={
+                props.store.ready()
+                  ? t("pluginDependencyReady")
+                  : t("runtimeLocalRuntimeIsNotReady")
+              }
+              class={
+                props.store.ready()
+                  ? "w-2 h-2 rounded-full bg-verified"
+                  : "w-2 h-2 rounded-full bg-border"
+              }
+            />
           </View>
+        </If>
 
-          {/* Main Workspace */}
-          <View
-            class={
-              inModels()
-                ? "flex-1 min-h-0 relative bg-background"
-                : "flex-1 p-3 min-h-0 relative"
-            }
-            style={
-              inModels()
-                ? { paddingLeft: leftInset(), paddingRight: rightInset() }
-                : { paddingLeft: leftInset() + 12, paddingRight: rightInset() + 12 }
-            }
-          >
-            {renderActiveWorkspace()}
-            <If when={props.store.toast()}>
-              <View class="absolute top-2 inset-x-0 items-center pointer-events-none z-30">
-                <LightToast text={props.store.toast()} />
-              </View>
-            </If>
-          </View>
-
-          {/* Bottom navigation bar */}
-          <View
-            class="min-h-14 bg-sidebar border-t border-border flex-row items-center justify-around px-2 py-1"
-            style={{
-              paddingBottom: insets().bottom + 4,
-              paddingLeft: leftInset() + 8,
-              paddingRight: rightInset() + 8,
-            }}
-          >
-            {renderNavButton("models", () => t("models"), "nav-models")}
-            {renderNavButton("home", () => t("home"), "nav-home")}
-            {renderNavButton("body", () => t("body"), "nav-body")}
-            {renderNavButton("tasks", () => t("tasks"), "nav-tasks")}
-            {renderNavButton("schedules", () => t("schedules"), "nav-schedules")}
-            {renderNavButton("plugins", () => t("plugins"), "nav-plugins")}
-            {renderNavButton("settings", () => t("settings"), "nav-settings")}
-          </View>
-        </View>
-      }
-    >
-      {/* Landscape dock layout */}
-      <View
-        class="flex-1 flex-row bg-background"
-      >
-        {/* Left Slim Rail */}
-        <View
-          class="w-20 bg-sidebar border-r border-border pt-2.5 pb-2.5 items-center justify-between"
-          style={{
-            width: 80 + leftInset(),
-            paddingLeft: leftInset(),
-            paddingTop: insets().top + 10,
-            paddingBottom: insets().bottom + 10,
-          }}
-        >
-          <Button
-            testID="back-to-face"
-            accessibilityLabel={t("backToLooi")}
-            onPress={() => props.store.backToFace()}
-            class="w-11 h-11 rounded-xl bg-stage-bg border border-border flex-row items-center justify-center gap-1.5 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
-          >
-            <View class="w-2 h-2 rounded-full bg-eye-core" />
-            <View class="w-2 h-2 rounded-full bg-eye-core" />
-          </Button>
-
-          <Scroll
-            scrollbar={false}
-            class="w-full flex-1 my-1"
-            contentClass="w-full px-1.5 gap-1 items-center justify-center grow"
-          >
-            {renderNavButton("models", () => t("models"), "nav-models", true)}
-            {renderNavButton("home", () => t("home"), "nav-home", true)}
-            {renderNavButton("body", () => t("body"), "nav-body", true)}
-            {renderNavButton("tasks", () => t("tasks"), "nav-tasks", true)}
-            {renderNavButton("schedules", () => t("schedules"), "nav-schedules", true)}
-            {renderNavButton("plugins", () => t("plugins"), "nav-plugins", true)}
-            {renderNavButton("settings", () => t("settings"), "nav-settings", true)}
-          </Scroll>
-
-          <View
-            accessibilityLabel={
-              props.store.ready()
-                ? t("pluginDependencyReady")
-                : t("runtimeLocalRuntimeIsNotReady")
-            }
-            class={
-              props.store.ready()
-                ? "w-2 h-2 rounded-full bg-verified"
-                : "w-2 h-2 rounded-full bg-border"
-            }
-          />
-        </View>
-
-        {/* Right Main Workspace */}
+        {/* Main Column — single retained workspace subtree across portrait & landscape */}
         <View class="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
-          {/* Top 48pt Context Pill Bar */}
+          {/* Top Header / Context Pill Bar */}
           <View
-            class="min-h-12 border-b border-border px-4 py-1.5 flex-row items-center justify-between gap-3 bg-card"
-            onLayout={(event) => contextBarHeight.set(event.bounds.size.height)}
-            style={{ marginTop: activeSpace() === "tasks" && props.store.tasksSubView() === "sessions" ? -taskBarOffset() : 0, paddingTop: insets().top + 6, paddingRight: rightInset() + 16 }}
+            class={
+              wide()
+                ? "min-h-12 border-b border-border px-4 py-1.5 flex-row items-center justify-between gap-3 bg-card"
+                : "min-h-12 border-b border-border px-3 py-1.5 flex-row items-center justify-between gap-2 bg-card"
+            }
+            onLayout={(event) => {
+              if (wide()) {
+                contextBarHeight.set(event.bounds.size.height);
+              }
+            }}
+            style={
+              wide()
+                ? {
+                    marginTop:
+                      activeSpace() === "tasks" && props.store.tasksSubView() === "sessions"
+                        ? -taskBarOffset()
+                        : 0,
+                    paddingTop: insets().top + 6,
+                    paddingRight: rightInset() + 16,
+                  }
+                : {
+                    paddingTop: insets().top + 6,
+                    paddingLeft: leftInset() + 12,
+                    paddingRight: rightInset() + 12,
+                  }
+            }
           >
+            <If when={!wide()}>
+              <Button
+                testID="back-to-face"
+                accessibilityLabel={t("backToLooi")}
+                onPress={() => props.store.backToFace()}
+                class="min-h-11 px-2.5 rounded-xl bg-stage-bg border border-border flex-row items-center justify-center gap-1 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+              >
+                <View class="w-2 h-2 rounded-full bg-eye-core" />
+                <View class="w-2 h-2 rounded-full bg-eye-core" />
+              </Button>
+            </If>
             {renderContextPillBar()}
             <If
               when={
@@ -788,19 +738,30 @@ export function ManagementShell(props: {
             </If>
           </View>
 
-          {/* Bottom Workspace Body */}
+          {/* Single Retained Workspace Body */}
           <View
             class={
-              inModels()
-                ? "flex-1 min-h-0 relative bg-card"
-                : edgeToEdge()
+              wide()
+                ? inModels()
+                  ? "flex-1 min-h-0 relative bg-card"
+                  : edgeToEdge()
+                    ? "flex-1 min-h-0 relative bg-background"
+                    : "flex-1 px-3.5 pt-2.5 min-h-0 relative"
+                : inModels()
                   ? "flex-1 min-h-0 relative bg-background"
-                  : "flex-1 px-3.5 pt-2.5 min-h-0 relative"
+                  : "flex-1 p-3 min-h-0 relative"
             }
             style={
-              edgeToEdge()
-                ? undefined
-                : { paddingRight: rightInset() + 14, paddingBottom: Math.max(10, insets().bottom) }
+              wide()
+                ? edgeToEdge()
+                  ? undefined
+                  : {
+                      paddingRight: rightInset() + 14,
+                      paddingBottom: Math.max(10, insets().bottom),
+                    }
+                : inModels()
+                  ? { paddingLeft: leftInset(), paddingRight: rightInset() }
+                  : { paddingLeft: leftInset() + 12, paddingRight: rightInset() + 12 }
             }
           >
             {renderActiveWorkspace()}
@@ -810,16 +771,35 @@ export function ManagementShell(props: {
               </View>
             </If>
           </View>
+
+          {/* Bottom navigation bar (Handheld portrait only) */}
+          <If when={!wide()}>
+            <View
+              class="min-h-14 bg-sidebar border-t border-border flex-row items-center justify-around px-2 py-1"
+              style={{
+                paddingBottom: insets().bottom + 4,
+                paddingLeft: leftInset() + 8,
+                paddingRight: rightInset() + 8,
+              }}
+            >
+              {renderNavButton("models", () => t("models"), "nav-models")}
+              {renderNavButton("home", () => t("home"), "nav-home")}
+              {renderNavButton("body", () => t("body"), "nav-body")}
+              {renderNavButton("tasks", () => t("tasks"), "nav-tasks")}
+              {renderNavButton("schedules", () => t("schedules"), "nav-schedules")}
+              {renderNavButton("plugins", () => t("plugins"), "nav-plugins")}
+              {renderNavButton("settings", () => t("settings"), "nav-settings")}
+            </View>
+          </If>
         </View>
       </View>
-    </If>
-    <If when={openAiInstalled()}>
-      <OpenAiSetupGuide
-        open={() => openAiGuideOpen()}
-        onClose={() => openAiGuideOpen.set(false)}
-        store={props.store}
-      />
-    </If>
+      <If when={openAiInstalled()}>
+        <OpenAiSetupGuide
+          open={() => openAiGuideOpen()}
+          onClose={() => openAiGuideOpen.set(false)}
+          store={props.store}
+        />
+      </If>
     </>
   );
 }

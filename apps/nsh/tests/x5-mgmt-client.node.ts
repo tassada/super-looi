@@ -5,6 +5,7 @@ import {
   createX5MgmtClient,
   formatX5ErrorMessage,
   getSnapshotCrcToken,
+  hasVisualSnapshotChanged,
   isAsyncStackTransitionStarted,
   mergeMapSnapshot,
   resolveX5HttpTimeoutMs,
@@ -206,4 +207,148 @@ test("createSingleFlightGate synchronously suppresses rapid double-taps until in
   assert.equal(fourth.ran, true);
   assert.equal(fourth.value, "fourth");
   assert.equal(calls, 2);
+});
+
+test("mergeMapSnapshot preserves bitmap on transient RPC miss but clears on true clear", () => {
+  const prev: EbcMapSnapshotResponse = {
+    ok: true,
+    has_map: true,
+    unchanged: false,
+    crc: 99112233,
+    source: "rtabmap_get_map",
+    stack_kind: "FAST_1MS",
+    active_mode: "LIFELONG_EXPLORE_REIMPL",
+    map_nodes_count: 35,
+    is_empty_map: false,
+    grid: {
+      width: 80,
+      height: 60,
+      resolution_m: 0.05,
+      origin_x_m: -2.0,
+      origin_y_m: -1.5,
+    },
+    robot_pose: { x: 0.2, y: 0.1, yaw: 0.0, valid: true },
+    image_mime: "image/png",
+    image_data_uri: "data:image/png;base64,PREV_FRAME",
+    image_bytes: 2048,
+  };
+
+  // Transient RPC miss (has_map=false while DB still has nodes and not transitioning)
+  const missMerged = mergeMapSnapshot(prev, {
+    ok: true,
+    has_map: false,
+    crc: 0,
+    stack_kind: "FAST_1MS",
+    active_mode: "LIFELONG_EXPLORE_REIMPL",
+    map_nodes_count: 35,
+    robot_pose: { x: 0.5, y: 0.3, yaw: 0.5, valid: true },
+  });
+  assert.equal(missMerged.has_map, true);
+  assert.equal(missMerged.stale, true);
+  assert.equal(missMerged.image_data_uri, "data:image/png;base64,PREV_FRAME");
+  assert.equal(missMerged.grid?.width, 80);
+  assert.equal(getSnapshotCrcToken(missMerged), "99112233");
+  assert.equal(missMerged.robot_pose?.x, 0.5);
+
+  // True clear 1: transitioning=true
+  const transCleared = mergeMapSnapshot(prev, {
+    ok: true,
+    has_map: false,
+    transitioning: true,
+    crc: 0,
+    stack_kind: "FAST_1MS",
+    map_nodes_count: 35,
+  });
+  assert.equal(transCleared.has_map, false);
+  assert.equal(transCleared.image_data_uri, undefined);
+
+  // True clear 2: empty map DB after reset
+  const resetCleared = mergeMapSnapshot(prev, {
+    ok: true,
+    has_map: false,
+    crc: 0,
+    stack_kind: "FAST_1MS",
+    map_nodes_count: 0,
+  });
+  assert.equal(resetCleared.has_map, false);
+  assert.equal(resetCleared.image_data_uri, undefined);
+
+  // True clear 3: stack_kind switch
+  const stackCleared = mergeMapSnapshot(prev, {
+    ok: true,
+    has_map: false,
+    crc: 0,
+    stack_kind: "HOME_6HZ",
+    map_nodes_count: 20,
+  });
+  assert.equal(stackCleared.has_map, false);
+
+  // True clear 4: stack OFFLINE
+  const offlineCleared = mergeMapSnapshot(prev, {
+    ok: true,
+    has_map: false,
+    crc: 0,
+    stack_kind: "OFFLINE",
+    map_nodes_count: 20,
+  });
+  assert.equal(offlineCleared.has_map, false);
+});
+
+test("hasVisualSnapshotChanged ignores ts_ms/unchanged and detects visual deltas", () => {
+  const base: EbcMapSnapshotResponse = {
+    ok: true,
+    has_map: true,
+    unchanged: false,
+    crc: 12345,
+    ts_ms: 1000,
+    source: "rtabmap_get_map",
+    stack_kind: "FAST_1MS",
+    active_mode: "NAV_LOCALIZE",
+    guard_state: "NORMAL",
+    slam_intent: "READONLY",
+    companion_permitted: true,
+    map_nodes_count: 50,
+    is_empty_map: false,
+    grid: {
+      width: 64,
+      height: 48,
+      resolution_m: 0.05,
+      origin_x_m: -1.0,
+      origin_y_m: -1.0,
+    },
+    robot_pose: { x: 1.0, y: 2.0, yaw: 0.5, valid: true },
+    places: [{ id: "p1", name: "客厅", x: 1.0, y: 1.0, yaw: 0.0 }],
+    image_data_uri: "data:image/png;base64,FRAME1",
+    image_bytes: 512,
+  };
+
+  assert.equal(
+    hasVisualSnapshotChanged(base, { ...base, ts_ms: 2500, unchanged: true }),
+    false,
+  );
+  assert.equal(
+    hasVisualSnapshotChanged(base, {
+      ...base,
+      ts_ms: 2600,
+      robot_pose: { x: 1.05, y: 2.0, yaw: 0.5, valid: true },
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisualSnapshotChanged(base, {
+      ...base,
+      ts_ms: 2700,
+      image_data_uri: "data:image/png;base64,FRAME2",
+      crc: 67890,
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisualSnapshotChanged(base, {
+      ...base,
+      ts_ms: 2800,
+      active_nav_goal: { x: 2.0, y: 3.0, status: "ACTIVE" },
+    }),
+    true,
+  );
 });

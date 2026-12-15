@@ -16,6 +16,7 @@ import {
   createSingleFlightGate,
   formatX5ErrorMessage,
   getSnapshotCrcToken,
+  hasVisualSnapshotChanged,
   isAsyncStackTransitionStarted,
   mergeMapSnapshot,
 } from "../runtime/x5-mgmt-client";
@@ -25,6 +26,7 @@ import {
   SwitchRow,
   VerticalPitchSlider,
 } from "./Controls";
+import { RetainedPage } from "./RetainedPage";
 import { VslamMapCanvas } from "./VslamMapCanvas";
 
 function SignalBars(props: { rssi: number | null }) {
@@ -536,17 +538,25 @@ export function BodySpaceView(props: {
     }
   };
 
-  // Lifecycle & VSLAM Map Snapshot 1.2 Hz Polling (strictly stops when inactive)
+  // Lifecycle & VSLAM Map Snapshot 1.2 Hz Polling (strictly stops when inactive or transitioning)
   const pageActive = computed(() => props.store.activeSpace() === "body");
   const cockpitMapActive = computed(
-    () => pageActive() && activeTab() === "cockpit" && isConnectedX5(),
+    () =>
+      pageActive() &&
+      activeTab() === "cockpit" &&
+      isConnectedX5() &&
+      !isStackTransitioning(),
   );
 
   effect(() => {
     if (!cockpitMapActive()) return;
     let disposed = false;
     let inFlight = false;
-    let lastCrc = "";
+    const initialSnap = mapSnapshot();
+    let lastCrc =
+      initialSnap?.has_map && initialSnap?.image_data_uri
+        ? getSnapshotCrcToken(initialSnap)
+        : "";
     let lastEpoch = mapEpoch;
 
     const pollOnce = async () => {
@@ -565,10 +575,15 @@ export function BodySpaceView(props: {
         if (disposed || reqEpoch !== mapEpoch) return;
         if (res.status === 304) return;
         if (res.ok && res.data) {
-          const merged = mergeMapSnapshot(mapSnapshot(), res.data);
-          const nextCrc = getSnapshotCrcToken(merged);
-          if (nextCrc) lastCrc = nextCrc;
-          mapSnapshot.set(merged);
+          const prevSnap = mapSnapshot();
+          const merged = mergeMapSnapshot(prevSnap, res.data);
+          lastCrc =
+            merged.has_map && merged.image_data_uri
+              ? getSnapshotCrcToken(merged)
+              : "";
+          if (hasVisualSnapshotChanged(prevSnap, merged)) {
+            mapSnapshot.set(merged);
+          }
         }
       } finally {
         inFlight = false;
@@ -2357,7 +2372,7 @@ export function BodySpaceView(props: {
 
   return (
     <View class="flex-1 min-h-0">
-      <If when={activeTab() === "cockpit"}>{renderCockpitTab()}</If>
+      <RetainedPage active={activeTab() === "cockpit"}>{renderCockpitTab()}</RetainedPage>
       <If when={activeTab() === "places_persons"}>{renderPlacesPersonsTab()}</If>
       <If when={activeTab() === "capabilities"}>{renderCapabilitiesTab()}</If>
     </View>

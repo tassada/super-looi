@@ -273,6 +273,8 @@ export interface EbcMapSnapshotResponse {
   readonly ok: boolean;
   readonly has_map: boolean;
   readonly unchanged?: boolean;
+  readonly stale?: boolean;
+  readonly transitioning?: boolean;
   readonly crc?: number | string;
   readonly crc32?: string;
   readonly ts_ms?: number;

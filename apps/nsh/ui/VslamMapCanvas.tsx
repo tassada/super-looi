@@ -1,6 +1,10 @@
-import { Canvas, Image, Text, View, signal, token } from "nsh";
+import { Canvas, Image, Text, View, computed, effect, signal, token } from "nsh";
 import { Button } from "nsh/base";
-import type { EbcMapSnapshotResponse, EbcPlaceEntry } from "../plugins/petrobot-x5/contracts";
+import type {
+  EbcMapSnapshotGrid,
+  EbcMapSnapshotResponse,
+  EbcPlaceEntry,
+} from "../plugins/petrobot-x5/contracts";
 
 export interface VslamMapCanvasProps {
   snapshot: () => EbcMapSnapshotResponse | null;
@@ -85,22 +89,169 @@ function canvasToWorld(
   };
 }
 
+interface MapImageSlot {
+  readonly uri: string;
+  readonly grid: EbcMapSnapshotGrid;
+}
+
+function sameGridGeometry(
+  a: EbcMapSnapshotGrid | null | undefined,
+  b: EbcMapSnapshotGrid | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.resolution_m === b.resolution_m &&
+    a.origin_x_m === b.origin_x_m &&
+    a.origin_y_m === b.origin_y_m &&
+    (a.origin_yaw_rad ?? 0) === (b.origin_yaw_rad ?? 0)
+  );
+}
+
 /**
  * Full-bleed dark-cockpit 2D VSLAM map canvas:
- * renders the backend PNG occupancy map (`image_data_uri`) under a crisp vector
- * `<Canvas>` overlay for live robot pose, goal rings, and tap-to-navigate.
+ * renders the backend PNG occupancy map (`image_data_uri`) with A/B double-buffered
+ * `<Image>` slots so incoming PNG frames decode off-screen before swapping atomically
+ * with the `<Canvas>` overlay (zero blink, zero double-image ghosting, zero 1x1pt mosaic lock).
  */
 export function VslamMapCanvas(props: VslamMapCanvasProps) {
   const layoutSize = signal({ width: 0, height: 0 });
+  const layoutReady = computed(() => layoutSize().width >= 24 && layoutSize().height >= 24);
+  const slot0 = signal<MapImageSlot | null>(null);
+  const slot1 = signal<MapImageSlot | null>(null);
+  const activeSlot = signal<0 | 1>(0);
+  const displayedGrid = signal<EbcMapSnapshotGrid | null>(null);
+
+  const slotState: [MapImageSlot | null, MapImageSlot | null] = [null, null];
+  let fgIdx: 0 | 1 = 0;
+  let pendingSlot: 0 | 1 | null = null;
+  let pendingSeq = 0;
+  const slotLoadSeq: [number, number] = [0, 0];
+
+  const setSlot = (idx: 0 | 1, val: MapImageSlot | null) => {
+    slotState[idx] = val;
+    if (idx === 0) {
+      slot0.set(val);
+    } else {
+      slot1.set(val);
+    }
+  };
+
+  effect(() => {
+    const ready = layoutReady();
+    const snap = props.snapshot();
+    const nextUri = snap?.has_map ? (snap.image_data_uri ?? "") : "";
+    const nextGrid = snap?.has_map ? (snap.grid ?? null) : null;
+
+    if (!nextUri || !nextGrid) {
+      pendingSeq += 1;
+      pendingSlot = null;
+      slotLoadSeq[0] = 0;
+      slotLoadSeq[1] = 0;
+      if (slotState[0] !== null) setSlot(0, null);
+      if (slotState[1] !== null) setSlot(1, null);
+      if (displayedGrid() !== null) displayedGrid.set(null);
+      return;
+    }
+
+    if (!ready) {
+      return;
+    }
+
+    const fgSlot = slotState[fgIdx];
+    const bgIdx: 0 | 1 = fgIdx === 0 ? 1 : 0;
+    const bgSlot = slotState[bgIdx];
+
+    if (!fgSlot) {
+      pendingSeq += 1;
+      pendingSlot = null;
+      slotLoadSeq[fgIdx] = pendingSeq;
+      slotLoadSeq[bgIdx] = 0;
+      setSlot(fgIdx, { uri: nextUri, grid: nextGrid });
+      if (bgSlot !== null) setSlot(bgIdx, null);
+      displayedGrid.set(nextGrid);
+      return;
+    }
+
+    if (fgSlot.uri === nextUri) {
+      if (pendingSlot !== null || bgSlot !== null) {
+        pendingSeq += 1;
+        pendingSlot = null;
+        slotLoadSeq[bgIdx] = 0;
+        if (bgSlot !== null) setSlot(bgIdx, null);
+      }
+      if (!sameGridGeometry(fgSlot.grid, nextGrid)) {
+        setSlot(fgIdx, { uri: nextUri, grid: nextGrid });
+        displayedGrid.set(nextGrid);
+      }
+      return;
+    }
+
+    if (pendingSlot === bgIdx && bgSlot && bgSlot.uri === nextUri) {
+      if (!sameGridGeometry(bgSlot.grid, nextGrid)) {
+        setSlot(bgIdx, { uri: nextUri, grid: nextGrid });
+      }
+      return;
+    }
+
+    pendingSeq += 1;
+    pendingSlot = bgIdx;
+    slotLoadSeq[bgIdx] = pendingSeq;
+    setSlot(bgIdx, { uri: nextUri, grid: nextGrid });
+  });
+
+  const handleSlotLoad = (idx: 0 | 1) => {
+    if (pendingSlot !== idx || slotLoadSeq[idx] !== pendingSeq) {
+      return;
+    }
+    const loaded = slotState[idx];
+    if (!loaded) {
+      pendingSlot = null;
+      return;
+    }
+    const oldFg: 0 | 1 = idx === 0 ? 1 : 0;
+    pendingSlot = null;
+    fgIdx = idx;
+    slotLoadSeq[oldFg] = 0;
+    activeSlot.set(idx);
+    displayedGrid.set(loaded.grid);
+    setSlot(oldFg, null);
+  };
+
+  const handleSlotError = (idx: 0 | 1) => {
+    if (pendingSlot === idx && slotLoadSeq[idx] === pendingSeq) {
+      pendingSlot = null;
+      slotLoadSeq[idx] = 0;
+      setSlot(idx, null);
+    }
+  };
 
   const currentRect = () => {
-    const snap = props.snapshot();
+    const grid = displayedGrid();
     const sz = layoutSize();
     const zoom = props.zoomScale ? props.zoomScale() : 1;
-    if (!snap?.grid) {
+    if (!grid) {
       return { x: 0, y: 0, w: sz.width, h: sz.height };
     }
-    return computeImageRect(sz.width, sz.height, snap.grid.width, snap.grid.height, zoom);
+    return computeImageRect(sz.width, sz.height, grid.width, grid.height, zoom);
+  };
+
+  const slotImageStyle = (slot: MapImageSlot, isForeground: boolean) => {
+    const sz = layoutSize();
+    const zoom = props.zoomScale ? props.zoomScale() : 1;
+    const rect = computeImageRect(sz.width, sz.height, slot.grid.width, slot.grid.height, zoom);
+    return {
+      position: "absolute" as const,
+      left: rect.x,
+      top: rect.y,
+      width: Math.max(1, rect.w),
+      height: Math.max(1, rect.h),
+      objectFit: "fill" as const,
+      opacity: isForeground ? 1 : 0,
+      pointerEvents: "none" as const,
+    };
   };
 
   return (
@@ -110,37 +261,45 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
       onLayout={(e) => {
         const w = e.bounds.size.width;
         const h = e.bounds.size.height;
+        if (w <= 0 || h <= 0) return;
         const prev = layoutSize();
-        if (Math.abs(prev.width - w) > 1 || Math.abs(prev.height - h) > 1) {
+        if (Math.abs(prev.width - w) > 0.01 || Math.abs(prev.height - h) > 0.01) {
           layoutSize.set({ width: w, height: h });
         }
       }}
     >
-      {/* Base VSLAM Occupancy PNG */}
-      <If when={Boolean(props.snapshot()?.has_map && props.snapshot()?.image_data_uri)}>
+      {/* Double-buffered A/B VSLAM Occupancy PNG slots (no transitions, fadeDuration=0) */}
+      <If when={Boolean(layoutReady() && slot0())}>
         <Image
-          testID="body-vslam-map-image"
-          src={props.snapshot()?.image_data_uri ?? ""}
-          style={{
-            position: "absolute",
-            left: currentRect().x,
-            top: currentRect().y,
-            width: Math.max(1, currentRect().w),
-            height: Math.max(1, currentRect().h),
-          }}
+          testID={activeSlot() === 0 ? "body-vslam-map-image" : "body-vslam-map-image-back"}
+          src={slot0()?.uri ?? ""}
+          fadeDuration={0}
+          onLoad={() => handleSlotLoad(0)}
+          onError={() => handleSlotError(0)}
+          style={slot0() ? slotImageStyle(slot0()!, activeSlot() === 0) : undefined}
+        />
+      </If>
+      <If when={Boolean(layoutReady() && slot1())}>
+        <Image
+          testID={activeSlot() === 1 ? "body-vslam-map-image" : "body-vslam-map-image-back"}
+          src={slot1()?.uri ?? ""}
+          fadeDuration={0}
+          onLoad={() => handleSlotLoad(1)}
+          onError={() => handleSlotError(1)}
+          style={slot1() ? slotImageStyle(slot1()!, activeSlot() === 1) : undefined}
         />
       </If>
 
-      {/* Vector Overlay: Reference Grid + Nav Goal + Robot Pose Arrow */}
+      {/* Vector Overlay: Reference Grid + Nav Goal + Robot Pose Arrow (synced to displayedGrid) */}
       <Canvas
         testID="body-vslam-map-overlay"
         class="absolute inset-0 w-full h-full"
-        onStartShouldSetResponder={() => Boolean(props.tapToGoMode() && props.snapshot()?.grid)}
+        onStartShouldSetResponder={() => Boolean(props.tapToGoMode() && displayedGrid())}
         onResponderGrant={(ev) => {
           if (!props.tapToGoMode()) return false;
-          const snap = props.snapshot();
-          if (!snap?.grid || !props.onTapWorld) return false;
-          const pt = canvasToWorld(ev.locationX, ev.locationY, snap.grid, currentRect());
+          const grid = displayedGrid();
+          if (!grid || !props.onTapWorld) return false;
+          const pt = canvasToWorld(ev.locationX, ev.locationY, grid, currentRect());
           if (pt) {
             props.onTapWorld(pt.wx, pt.wy);
           }
@@ -148,7 +307,8 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
         }}
         draw={(cx, size) => {
           const snap = props.snapshot();
-          const hasImage = Boolean(snap?.has_map && snap?.image_data_uri && snap?.grid);
+          const grid = displayedGrid();
+          const hasImage = Boolean(grid);
           const gridColor = token("stage-pill-border");
           const accentColor = token("eye-core");
           const goalColor = token("face-amber-core");
@@ -174,7 +334,7 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
           }
           cx.restore();
 
-          if (!snap?.grid) {
+          if (!grid || !snap) {
             // Subtle center crosshair when waiting for first VSLAM frame
             const cx0 = size.width / 2;
             const cy0 = size.height / 2;
@@ -198,8 +358,8 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
           const rect = computeImageRect(
             size.width,
             size.height,
-            snap.grid.width,
-            snap.grid.height,
+            grid.width,
+            grid.height,
             props.zoomScale ? props.zoomScale() : 1,
           );
 
@@ -215,7 +375,7 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
           const goal =
             snap.active_nav_goal !== undefined ? snap.active_nav_goal : snap.nav_goal;
           if (goal && typeof goal.x === "number" && typeof goal.y === "number") {
-            const gp = worldToCanvas(goal.x, goal.y, snap.grid, rect);
+            const gp = worldToCanvas(goal.x, goal.y, grid, rect);
             cx.save();
             cx.strokeStyle = goalColor;
             cx.lineWidth = 2;
@@ -238,7 +398,7 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
             typeof pose.y === "number" &&
             (pose.valid !== false)
           ) {
-            const rp = worldToCanvas(pose.x, pose.y, snap.grid, rect);
+            const rp = worldToCanvas(pose.x, pose.y, grid, rect);
             const yaw = typeof pose.yaw === "number" ? pose.yaw : 0;
             // Canvas Y increases downward, so heading angle on screen is -yaw
             const ang = -yaw;
@@ -278,15 +438,15 @@ export function VslamMapCanvas(props: VslamMapCanvasProps) {
         }}
       />
 
-      {/* Interactive Semantic Place Chips */}
-      <If when={Boolean(props.snapshot()?.grid && (props.snapshot()?.places?.length ?? 0) > 0)}>
+      {/* Interactive Semantic Place Chips (synced to displayedGrid) */}
+      <If when={Boolean(displayedGrid() && (props.snapshot()?.places?.length ?? 0) > 0)}>
         <View class="absolute inset-0" style={{ pointerEvents: "box-none" }}>
           <Each of={props.snapshot()?.places ?? []} key={(p) => p.name}>
             {(place) => {
               const pt = () => {
-                const snap = props.snapshot();
-                if (!snap?.grid) return { px: 8, py: 8 };
-                return worldToCanvas(place().x, place().y, snap.grid, currentRect());
+                const grid = displayedGrid();
+                if (!grid) return { px: 8, py: 8 };
+                return worldToCanvas(place().x, place().y, grid, currentRect());
               };
               return (
                 <Button
