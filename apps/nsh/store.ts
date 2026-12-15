@@ -9,7 +9,7 @@ import type { CameraVideoState } from "./ui/CameraVideo";
 export type { XiaomiVideoLoginStep, XiaomiVideoLoginState, XiaomiVideoAuthState } from "./runtime/video-account";
 import { nativeErrorReason, uiMessage } from "./runtime/messages";
 import { HomePowerState } from "./runtime/home-power-state";
-import { createX5MgmtClient } from "./runtime/x5-mgmt-client";
+import { createX5MgmtClient, resolveX5HttpTimeoutMs } from "./runtime/x5-mgmt-client";
 import { bindLocale, resolveLocale, t, translateMessage, type LanguagePreference } from "./i18n";
 import { INITIAL_LLM_SNAPSHOT, localizeLlmSnapshot } from "./store-models";
 export { INITIAL_LLM_SNAPSHOT };
@@ -3245,7 +3245,8 @@ export function createAppStore() {
         ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
       };
       const controller = typeof AbortController === "function" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
+      const timeoutMs = resolveX5HttpTimeoutMs(method, path);
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
       try {
         if (typeof globalThis.fetch !== "function") {
           return { ok: false, status: 0, data: null };

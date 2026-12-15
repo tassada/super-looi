@@ -37,6 +37,63 @@ export interface X5MutationResponse {
   readonly [key: string]: unknown;
 }
 
+export const X5_HTTP_DEFAULT_TIMEOUT_MS = 8_000;
+export const X5_HTTP_LONG_MUTATION_TIMEOUT_MS = 25_000;
+
+/**
+ * Resolve HTTP timeout for X5 `:18095` requests.
+ * Mode switches / nav goto / stack reset may spawn ROS nodes and exceed 8s;
+ * read-only polling keeps 8s so LAN stalls fail fast.
+ */
+export function resolveX5HttpTimeoutMs(method: string, path: string): number {
+  if (method.toUpperCase() !== "POST") return X5_HTTP_DEFAULT_TIMEOUT_MS;
+  const clean = (path.startsWith("/") ? path : `/${path}`).split("?")[0] ?? "";
+  if (
+    clean === "/api/mgmt/v1/map/mode" ||
+    clean === "/api/mgmt/v1/map/reset" ||
+    clean === "/api/mgmt/v1/stack/select" ||
+    clean === "/api/mgmt/v1/nav/goto"
+  ) {
+    return X5_HTTP_LONG_MUTATION_TIMEOUT_MS;
+  }
+  return X5_HTTP_DEFAULT_TIMEOUT_MS;
+}
+
+/** Check whether a reset-map / stack-select mutation spawned an async background transition. */
+export function isAsyncStackTransitionStarted(
+  data: X5MutationResponse | Record<string, unknown> | null | undefined,
+): boolean {
+  if (!data || typeof data !== "object") return false;
+  const rec = data as Record<string, unknown>;
+  if (rec.starting === true) return true;
+  const nested = rec.reset_result;
+  if (nested && typeof nested === "object" && (nested as Record<string, unknown>).starting === true) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Synchronous single-flight re-entrancy gate for mobile UI actions.
+ * Immune to the 1-2 frame async lag between JS signal updates and native Button `disabled` props.
+ */
+export function createSingleFlightGate() {
+  let active = false;
+  return {
+    isActive: () => active,
+    async run<T>(task: () => Promise<T>): Promise<{ readonly ran: boolean; readonly value?: T }> {
+      if (active) return { ran: false };
+      active = true;
+      try {
+        const value = await task();
+        return { ran: true, value };
+      } finally {
+        active = false;
+      }
+    },
+  };
+}
+
 /** Extract a human-readable error message from a Robot SSOT HTTP response. */
 export function formatX5ErrorMessage(
   res: X5HttpResult<X5MutationResponse | Record<string, unknown>>,

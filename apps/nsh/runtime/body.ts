@@ -23,6 +23,7 @@ import type { Vault } from "./vault.js";
 import type { BodyServoLease, EffectScope } from "./plugins/contracts.js";
 import { PluginKernelError } from "./plugins/errors.js";
 import type { BodyCliffState, BodySensorPacket } from "./plugins/shared-types.js";
+import { resolveX5HttpTimeoutMs } from "./x5-mgmt-client.js";
 
 /**
  * Parses a raw `FED9` cliff packet (`01 FL FR RL RR`, 5 bytes, active-low `00` = cliff triggered, `01` = safe surface).
@@ -1655,7 +1656,8 @@ export class BodyRuntime {
       ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
     };
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
+    const timeoutMs = resolveX5HttpTimeoutMs(method, path);
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       if (typeof globalThis.fetch !== "function") {
         return { ok: false, status: 0, data: null };

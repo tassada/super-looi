@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createSingleFlightGate,
   createX5MgmtClient,
   formatX5ErrorMessage,
   getSnapshotCrcToken,
+  isAsyncStackTransitionStarted,
   mergeMapSnapshot,
+  resolveX5HttpTimeoutMs,
+  X5_HTTP_DEFAULT_TIMEOUT_MS,
+  X5_HTTP_LONG_MUTATION_TIMEOUT_MS,
   type X5HttpResult,
 } from "../runtime/x5-mgmt-client";
 import type { EbcMapSnapshotResponse } from "../plugins/petrobot-x5/contracts";
@@ -137,4 +142,68 @@ test("BodyRuntime.requestX5Http cancels response body on HTTP 304 to prevent net
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("resolveX5HttpTimeoutMs gives 25s to slow stack/mode/nav mutations and 8s to polling", () => {
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/map/mode"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/map/reset"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/stack/select"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/nav/goto"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("GET", "/api/mgmt/v1/map/snapshot?max_dim=512"), X5_HTTP_DEFAULT_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("GET", "/api/mgmt/v1/stack"), X5_HTTP_DEFAULT_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/ebc/v1/estop"), X5_HTTP_DEFAULT_TIMEOUT_MS);
+});
+
+test("isAsyncStackTransitionStarted detects top-level and nested reset_result starting flags", () => {
+  assert.equal(isAsyncStackTransitionStarted({ ok: true, starting: true }), true);
+  assert.equal(
+    isAsyncStackTransitionStarted({ ok: true, reset_result: { ok: true, starting: true } }),
+    true,
+  );
+  assert.equal(isAsyncStackTransitionStarted({ ok: true, starting: false }), false);
+  assert.equal(isAsyncStackTransitionStarted(null), false);
+});
+
+test("createSingleFlightGate synchronously suppresses rapid double-taps until in-flight finishes", async () => {
+  const gate = createSingleFlightGate();
+  let calls = 0;
+  let release!: () => void;
+  const blocker = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const first = gate.run(async () => {
+    calls += 1;
+    await blocker;
+    return "first";
+  });
+  assert.equal(gate.isActive(), true);
+
+  // Rapid second & third taps while first is in-flight must be synchronously dropped.
+  const second = await gate.run(async () => {
+    calls += 1;
+    return "second";
+  });
+  const third = await gate.run(async () => {
+    calls += 1;
+    return "third";
+  });
+  assert.equal(second.ran, false);
+  assert.equal(third.ran, false);
+  assert.equal(calls, 1);
+
+  release();
+  const firstRes = await first;
+  assert.equal(firstRes.ran, true);
+  assert.equal(firstRes.value, "first");
+  assert.equal(gate.isActive(), false);
+
+  // Subsequent tap after completion succeeds cleanly.
+  const fourth = await gate.run(async () => {
+    calls += 1;
+    return "fourth";
+  });
+  assert.equal(fourth.ran, true);
+  assert.equal(fourth.value, "fourth");
+  assert.equal(calls, 2);
 });
