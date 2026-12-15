@@ -28,7 +28,7 @@ import {
   createInitTimeHex,
   type HeadPayloadKey,
 } from "./constants.js";
-import type { LooiBleTransport, LooiConnectTarget } from "./transport.js";
+import type { LooiBleTransport, LooiConnectTarget, LooiTransportWriteOptions } from "./transport.js";
 
 export const HEAD_POSE_DEGREES: Record<HeadPayloadKey, number> = Object.freeze({
   up: 85,
@@ -94,6 +94,7 @@ export class BodySupervisor {
   private connectionEpoch = 0;
   private currentLeaseEpoch = 0;
   private activeLease: BodyActionLease | null = null;
+  private driveSource: "teleop" | "companion" = "companion";
   private leaseTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private isTearingDown = false;
   private unsubscribeTransportDisconnect?: () => void;
@@ -376,20 +377,25 @@ export class BodySupervisor {
     const abortIfRevoked = () =>
       this.activeLease?.lease_id !== lease.lease_id || this.motionGeneration !== startMotionGeneration;
     try {
+      const nextSource = lease.holder === "user_panel" ? "teleop" : "companion";
       switch (lease.primitive) {
         case "forward":
+          this.driveSource = nextSource;
           this.drivePayload = MOVE_PAYLOADS.forward;
           await this.writePacedUnacked("drive", MOVE_PAYLOADS.forward, abortIfRevoked);
           break;
         case "backward":
+          this.driveSource = nextSource;
           this.drivePayload = MOVE_PAYLOADS.back;
           await this.writePacedUnacked("drive", MOVE_PAYLOADS.back, abortIfRevoked);
           break;
         case "turn_left":
+          this.driveSource = nextSource;
           this.drivePayload = MOVE_PAYLOADS.left;
           await this.writePacedUnacked("drive", MOVE_PAYLOADS.left, abortIfRevoked);
           break;
         case "turn_right":
+          this.driveSource = nextSource;
           this.drivePayload = MOVE_PAYLOADS.right;
           await this.writePacedUnacked("drive", MOVE_PAYLOADS.right, abortIfRevoked);
           break;
@@ -465,6 +471,7 @@ export class BodySupervisor {
     const startMotionGeneration = this.motionGeneration;
     const payload = motionToPayload(speed, turn);
     const prevPayload = this.drivePayload;
+    this.driveSource = lease.holder === "user_panel" ? "teleop" : "companion";
     this.drivePayload = payload;
     const isBoundaryTransition =
       (prevPayload === MOVE_PAYLOADS.stop && payload !== MOVE_PAYLOADS.stop) ||
@@ -738,6 +745,7 @@ export class BodySupervisor {
     } finally {
       this.clearLeaseTimer();
       this.activeLease = null;
+      this.driveSource = "companion";
       this.activationComplete = false;
       this.drivePayload = MOVE_PAYLOADS.stop;
       this.lastUnackedWriteAt = 0;
@@ -772,7 +780,17 @@ export class BodySupervisor {
     const startedAt = Date.now();
     const writeSeq = ++this.unackedWriteSeq;
     this.lastUnackedWriteAt = startedAt;
-    const write = this.transport.write(characteristic, payload, { response: false });
+    const source: "teleop" | "companion" = this.activeLease
+      ? this.activeLease.holder === "user_panel"
+        ? "teleop"
+        : "companion"
+      : this.driveSource;
+    const writeOpts: LooiTransportWriteOptions =
+      characteristic === "drive" ? { response: false, source } : { response: false };
+    if (characteristic === "drive" && !this.activeLease && payload === MOVE_PAYLOADS.stop) {
+      this.driveSource = "companion";
+    }
+    const write = this.transport.write(characteristic, payload, writeOpts);
     this.inFlightDriveHeartbeats.add(write);
     try {
       await write;

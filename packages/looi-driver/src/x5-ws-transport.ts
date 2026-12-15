@@ -113,11 +113,14 @@ export interface X5StateSnapshot {
   readonly guard_state?: string;
   readonly trigger_bits?: number;
   readonly companion_permitted?: boolean;
+  readonly teleop_permitted?: boolean;
   readonly estop?: boolean;
   readonly human_preempted?: boolean;
   readonly battery_pct?: number;
   readonly low_battery_latched?: boolean;
   readonly cliff_blocking?: boolean;
+  readonly perception_guard_blocking?: boolean;
+  readonly perception_guard_reason?: string;
   readonly near_obstacle_m?: number | null;
   readonly blocker?: string;
   readonly brake_events_count?: number;
@@ -209,6 +212,15 @@ export interface X5HelloFrame {
 
 export interface X5DriveFrame {
   readonly type: "drive";
+  readonly u_lin: number;
+  readonly u_ang: number;
+  readonly u_lat: 0;
+  readonly ttl_ms: number;
+  readonly client_id?: string;
+}
+
+export interface X5TeleopFrame {
+  readonly type: "teleop";
   readonly u_lin: number;
   readonly u_ang: number;
   readonly u_lat: 0;
@@ -342,6 +354,24 @@ export function drivePayloadToX5Message(
   };
 }
 
+/** Convert a 2-byte FED0 BLE payload to a trusted human joystick `teleop` frame (bit0 SRC_TELEOP). */
+export function teleopPayloadToX5Message(
+  payloadHex: string,
+  ttlMs: number = X5_DRIVE_TTL_MS,
+  clientId?: string,
+): X5TeleopFrame {
+  const { speed, turn } = decodeSignedDrivePayload(payloadHex);
+  const cleanClientId = typeof clientId === "string" ? clientId.trim() : "";
+  return {
+    type: "teleop",
+    u_lin: speed === 0 ? 0 : speed / 127,
+    u_ang: turn === 0 ? 0 : turn / 127,
+    u_lat: 0,
+    ttl_ms: Math.max(30, Math.min(150, Math.round(ttlMs))),
+    ...(cleanClientId ? { client_id: cleanClientId } : {}),
+  };
+}
+
 /** Invert `headDegreesToPayload` to recover pitch degrees in [25, 85] from a 1-byte FED1 payload. */
 export function headPayloadToDegrees(payloadHex: string): number {
   const bytes = hexToBytes(payloadHex, 1);
@@ -373,11 +403,12 @@ function defaultWebSocketFactory(url: string): X5WebSocketLike {
   return new Ctor(url);
 }
 
-function isLiftedOrBlockedDock(state: X5StateSnapshot): boolean {
+function isLiftedOrBlockedDock(state: X5StateSnapshot, ownTeleopActive = false): boolean {
   const trig = Number(state.trigger_bits ?? 0);
   if ((trig & (TRIG_LIFT | TRIG_DTOF_AIRBORNE)) !== 0) return true;
   if (state.estop === true) return true;
-  if (state.human_preempted === true) return true;
+  if (state.low_battery_latched === true) return true;
+  if (state.human_preempted === true && !ownTeleopActive) return true;
   return false;
 }
 
@@ -415,6 +446,8 @@ export class X5WsTransport implements LooiBleTransport {
   private connected = false;
   private intentionalDisconnect = false;
   private lastDriveWasZero = false;
+  private lastDriveSource: "teleop" | "companion" = "companion";
+  private lastTeleopActive = false;
   private deadzone = 0;
   private batteryPercent = 100;
   private externalPower = false;
@@ -514,6 +547,8 @@ export class X5WsTransport implements LooiBleTransport {
     if (this.isConnected()) return;
     this.intentionalDisconnect = false;
     this.lastDriveWasZero = false;
+    this.lastDriveSource = "companion";
+    this.lastTeleopActive = false;
     this.docked = true;
     this.cliffActive = false;
 
@@ -594,6 +629,8 @@ export class X5WsTransport implements LooiBleTransport {
         this.ws = null;
         this.connected = false;
         this.lastDriveWasZero = false;
+        this.lastDriveSource = "companion";
+        this.lastTeleopActive = false;
         if (!this.intentionalDisconnect) {
           for (const listener of this.disconnectListeners) {
             try {
@@ -621,6 +658,8 @@ export class X5WsTransport implements LooiBleTransport {
     this.ws = null;
     this.connected = false;
     this.lastDriveWasZero = false;
+    this.lastDriveSource = "companion";
+    this.lastTeleopActive = false;
     this.notificationListeners.clear();
     if (socket) {
       try {
@@ -651,13 +690,19 @@ export class X5WsTransport implements LooiBleTransport {
     }
 
     if (characteristic === "drive") {
-      const msg = drivePayloadToX5Message(payloadHex, this.driveTtlMs, this.clientId);
+      const source: "teleop" | "companion" = _options?.source === "teleop" ? "teleop" : "companion";
+      const msg =
+        source === "teleop"
+          ? teleopPayloadToX5Message(payloadHex, this.driveTtlMs, this.clientId)
+          : drivePayloadToX5Message(payloadHex, this.driveTtlMs, this.clientId);
       const isZero = msg.u_lin === 0 && msg.u_ang === 0;
-      if (isZero && this.lastDriveWasZero) {
+      if (isZero && this.lastDriveWasZero && source === this.lastDriveSource) {
         return;
       }
       this.ws.send(JSON.stringify(msg));
       this.lastDriveWasZero = isZero;
+      this.lastDriveSource = source;
+      this.lastTeleopActive = source === "teleop" && !isZero;
       return;
     }
 
@@ -1017,10 +1062,17 @@ export class X5WsTransport implements LooiBleTransport {
       this.updateLeaseState(parsedLease);
     }
 
-    const blockedDock = isLiftedOrBlockedDock(state);
+    const blockedDock = isLiftedOrBlockedDock(state, this.lastTeleopActive);
+    const guard = String(state.guard_state ?? "").toUpperCase();
+    const trig = Number(state.trigger_bits ?? 0);
     if (blockedDock) {
       this.setDockedState(false);
-    } else if (String(state.guard_state ?? "").toUpperCase() === "NORMAL") {
+    } else if (
+      state.teleop_permitted === true ||
+      guard === "NORMAL" ||
+      guard === "RELOC_ONLY" ||
+      (guard === "HOLD" && (trig & (TRIG_LIFT | TRIG_DTOF_AIRBORNE)) === 0)
+    ) {
       this.setDockedState(true);
     }
 
@@ -1041,8 +1093,12 @@ export class X5WsTransport implements LooiBleTransport {
     switch (eventName) {
       case "SOMATIC_LIFTED":
       case "ESTOP_LATCHED":
-      case "CONTROL_PREEMPTED_BY_HUMAN":
         this.setDockedState(false, true);
+        break;
+      case "CONTROL_PREEMPTED_BY_HUMAN":
+        if (!this.lastTeleopActive) {
+          this.setDockedState(false, true);
+        }
         break;
       case "SOMATIC_OBSTACLE_STOP":
       case "SOMATIC_HARD_BRAKE":

@@ -513,4 +513,105 @@ describe("X5WsTransport (Phase 2 zero-BLE EBC-v1 WebSocket transport)", () => {
 
     await transport.disconnect();
   });
+
+  it("routes user_panel joystick to type:teleop (bit0) in VIO_LOST HOLD/RELOC_ONLY while keeping plugins on type:drive (bit4) and locking physical LIFT", async () => {
+    let createdSocket: MockX5WebSocket | null = null;
+    const transport = new X5WsTransport({
+      host: "127.0.0.1",
+      port: 18095,
+      webSocketFactory: (url, opts) => {
+        createdSocket = new MockX5WebSocket(url, opts);
+        return createdSocket;
+      },
+    });
+    const supervisor = new BodySupervisor(transport);
+    await supervisor.connect();
+    assert.ok(createdSocket !== null);
+
+    // 1. VIO_LOST HOLD (trigger_bits=2, teleop_permitted=true) keeps supervisor docked so user joystick works!
+    createdSocket!.pushServerJson({
+      type: "state",
+      data: {
+        active_mode: "LIFELONG_EXPLORE_REIMPL",
+        guard_state: "HOLD",
+        trigger_bits: 2,
+        teleop_permitted: true,
+        companion_permitted: false,
+        estop: false,
+      },
+    });
+    assert.equal(supervisor.getIsDocked(), true);
+
+    const userLease = await supervisor.acquireLease({
+      holder: "user_panel",
+      primitive: "forward",
+      durationMs: 1500,
+    });
+    await supervisor.setMotion(userLease, 64, -32);
+    const teleopMsg = createdSocket!.parsedSent().at(-1);
+    assert.equal(teleopMsg?.type, "teleop");
+    assert.equal(teleopMsg?.u_lin, 64 / 127);
+    assert.equal(teleopMsg?.u_ang, -32 / 127);
+
+    // Server echoing human_preempted=true caused by our own active joystick MUST NOT undock or revoke user_panel lease!
+    createdSocket!.pushServerJson({
+      type: "state",
+      data: {
+        active_mode: "MANUAL_MAP",
+        guard_state: "HOLD",
+        trigger_bits: 2,
+        teleop_permitted: true,
+        human_preempted: true,
+        estop: false,
+      },
+    });
+    assert.equal(supervisor.getIsDocked(), true);
+    assert.equal(supervisor.getActiveLease()?.holder, "user_panel");
+
+    await supervisor.stop("user_stop", { immediate: true });
+    const teleopStopMsg = createdSocket!.parsedSent().at(-1);
+    assert.equal(teleopStopMsg?.type, "teleop");
+    assert.equal(teleopStopMsg?.u_lin, 0);
+    assert.equal(teleopStopMsg?.u_ang, 0);
+
+    // 2. Plugin servo stays on type:"drive" (bit4 SRC_COMPANION).
+    const pluginLease = await supervisor.acquireLease({
+      holder: "plugin:vision-person-tracker",
+      primitive: "turn_left",
+      durationMs: 1000,
+    });
+    await supervisor.setMotion(pluginLease, 0, 50);
+    const driveMsg = createdSocket!.parsedSent().at(-1);
+    assert.equal(driveMsg?.type, "drive");
+    assert.equal(driveMsg?.u_ang, 50 / 127);
+
+    // 3. Physical LIFT (trigger_bits=1) immediately undocks and revokes active lease.
+    createdSocket!.pushServerJson({
+      type: "state",
+      data: {
+        active_mode: "MANUAL_MAP",
+        guard_state: "HOLD",
+        trigger_bits: 1,
+        teleop_permitted: false,
+        estop: false,
+      },
+    });
+    assert.equal(supervisor.getIsDocked(), false);
+    assert.equal(supervisor.getActiveLease(), null);
+
+    // 4. Landing into RELOC_ONLY (trigger_bits=0, teleop_permitted=true) restores docked so human can steer!
+    createdSocket!.pushServerJson({
+      type: "state",
+      data: {
+        active_mode: "MANUAL_MAP",
+        guard_state: "RELOC_ONLY",
+        trigger_bits: 0,
+        teleop_permitted: true,
+        estop: false,
+      },
+    });
+    assert.equal(supervisor.getIsDocked(), true);
+
+    await supervisor.disconnect();
+  });
 });

@@ -7,6 +7,7 @@ import {
 export interface LooiTransportWriteOptions {
   response?: boolean;
   expectedBytes?: number | null;
+  source?: "teleop" | "companion";
 }
 
 export interface LooiNotificationEvent {

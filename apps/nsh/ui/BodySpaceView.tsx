@@ -904,19 +904,6 @@ export function BodySpaceView(props: {
     return hit?.short_label || hit?.label || kind;
   };
 
-  const companionPermitted = () => {
-    const snap = mapSnapshot();
-    if (snap && typeof snap.companion_permitted === "boolean") {
-      return snap.companion_permitted;
-    }
-    const cur = currentMode().toUpperCase();
-    const entry = robotCaps()?.mode_catalog?.find((m) => m.id.toUpperCase() === cur);
-    if (entry && typeof entry.companion_permitted === "boolean") {
-      return entry.companion_permitted;
-    }
-    return false;
-  };
-
   const activeNavGoal = () => mapSnapshot()?.active_nav_goal ?? null;
 
   const isMappingMode = () => {
@@ -943,21 +930,86 @@ export function BodySpaceView(props: {
   const mapNodesCount = () =>
     mapSnapshot()?.map_nodes_count ?? mapStatus()?.map_nodes_count ?? 0;
 
+  const physicalLockReason = (): string | null => {
+    const snap = mapSnapshot();
+    if (!snap) return null;
+    if (snap.estop || snap.blocker === "estop") {
+      return "物理保护锁止（急停），禁止移动";
+    }
+    if (snap.low_battery_latched || snap.blocker === "low_battery") {
+      return "物理保护锁止（低电），禁止移动";
+    }
+    const guard = String(snap.guard_state ?? "").toUpperCase();
+    const trig = Number(snap.trigger_bits ?? 0);
+    if (guard === "HOLD" && (trig & 0x09) !== 0) {
+      return "物理保护锁止（机身离地/悬空），禁止移动";
+    }
+    return null;
+  };
+
+  const safetyAlertBanner = (): { readonly severity: "danger" | "warn"; readonly text: string } | null => {
+    if (!isX5Ws() || !status().connected) return null;
+    const phys = physicalLockReason();
+    if (phys) return { severity: "danger", text: phys };
+    const snap = mapSnapshot();
+    if (!snap) return null;
+    if (
+      snap.perception_guard_blocking &&
+      (snap.perception_guard_reason === "perception_stale" ||
+        snap.perception_guard_reason === "perception_and_odom_stale")
+    ) {
+      return {
+        severity: "warn",
+        text: "视野全黑，避障与防跌落受限，自动导航已暂停",
+      };
+    }
+    const guard = String(snap.guard_state ?? "").toUpperCase();
+    if (guard === "HOLD") {
+      return {
+        severity: "warn",
+        text: "VIO 视觉受阻，已切入保护限速遥控，前向防撞有效",
+      };
+    }
+    if (guard === "RELOC_ONLY") {
+      return {
+        severity: "warn",
+        text: "地图重定位中，可慢速遥控辅助观察环境恢复",
+      };
+    }
+    return null;
+  };
+
+  const shouldShowRawBlockerPill = (): boolean => {
+    const snap = mapSnapshot();
+    if (!isX5Ws() || !snap?.blocker_label) return false;
+    if (snap.active_mode === "IDLE" && snap.blocker === "v2_shm_permit_blocked") return false;
+    if (
+      safetyAlertBanner() !== null &&
+      (snap.blocker === "v2_guard_hold" ||
+        snap.blocker === "v2_guard_reloc_only" ||
+        snap.blocker === "estop" ||
+        snap.blocker === "low_battery" ||
+        snap.blocker === "perception_guard")
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   const handleWheelVectorChange = (speed: number, turn: number) => {
     wheelDraft.set({ speed, turn });
-    void props.store.setBodyDriveVector(speed, turn);
-    if (
-      (Math.abs(speed) > 10 || Math.abs(turn) > 10) &&
-      isX5Ws() &&
-      status().connected &&
-      !companionPermitted()
-    ) {
-      const now = Date.now();
-      if (now - lastJoystickBlockedHintAt > 2500) {
-        lastJoystickBlockedHintAt = now;
-        showMgmtBanner(`当前处于 ${currentMode()} 模式，手动伴侣摇杆已锁定，请切回「伴侣」模式`);
+    if ((Math.abs(speed) > 10 || Math.abs(turn) > 10) && isX5Ws() && status().connected) {
+      const phys = physicalLockReason();
+      if (phys) {
+        const now = Date.now();
+        if (now - lastJoystickBlockedHintAt > 2500) {
+          lastJoystickBlockedHintAt = now;
+          showMgmtBanner(phys);
+        }
+        return;
       }
     }
+    void props.store.setBodyDriveVector(speed, turn);
   };
 
   const wide = () => windowSize().width >= 600;
@@ -1063,16 +1115,29 @@ export function BodySpaceView(props: {
                   </Text>
                 </View>
               </If>
-              <If
-                when={
-                  isX5Ws() &&
-                  Boolean(mapSnapshot()?.blocker_label) &&
-                  !(
-                    mapSnapshot()?.active_mode === "IDLE" &&
-                    mapSnapshot()?.blocker === "v2_shm_permit_blocked"
-                  )
-                }
-              >
+              <If when={safetyAlertBanner() !== null}>
+                <View
+                  testID="body-map-safety-alert-hidden"
+                  class={
+                    safetyAlertBanner()?.severity === "danger"
+                      ? "rounded-xl bg-destructive/20 border border-destructive/70 px-2.5 py-1"
+                      : "rounded-xl bg-amber-500/20 border border-amber-400/60 px-2.5 py-1"
+                  }
+                  style={{ pointerEvents: "auto" }}
+                >
+                  <Text
+                    class={
+                      safetyAlertBanner()?.severity === "danger"
+                        ? "text-red-200 text-[11px] font-semibold"
+                        : "text-amber-200 text-[11px] font-medium"
+                    }
+                    style={{ numberOfLines: 2 }}
+                  >
+                    {`⚠ ${safetyAlertBanner()?.text ?? ""}`}
+                  </Text>
+                </View>
+              </If>
+              <If when={shouldShowRawBlockerPill()}>
                 <View
                   testID="body-map-blocker-pill-hidden"
                   class="rounded-xl bg-amber-500/20 border border-amber-400/60 px-2.5 py-1"
@@ -1110,15 +1175,6 @@ export function BodySpaceView(props: {
                   <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
                     {mgmtBanner() ?? ""}
                   </Text>
-                  <If when={isX5Ws() && status().connected && !companionPermitted()}>
-                    <Button
-                      disabled={mgmtLocked()}
-                      onPress={() => void switchRobotMode("COMPANION_INTERACT")}
-                      class="px-2 py-0.5 rounded-full bg-primary active:opacity-75 disabled:opacity-40"
-                    >
-                      <Text class="text-primary-foreground text-[10px] font-semibold">切至伴侣</Text>
-                    </Button>
-                  </If>
                   <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
                     <Text class="text-stage-pill-muted text-[11px]">×</Text>
                   </Button>
@@ -1194,16 +1250,28 @@ export function BodySpaceView(props: {
                 </Text>
               </View>
             </If>
-            <If
-              when={
-                isX5Ws() &&
-                Boolean(mapSnapshot()?.blocker_label) &&
-                !(
-                  mapSnapshot()?.active_mode === "IDLE" &&
-                  mapSnapshot()?.blocker === "v2_shm_permit_blocked"
-                )
-              }
-            >
+            <If when={safetyAlertBanner() !== null}>
+              <View
+                testID="body-map-safety-alert-pill"
+                class={
+                  safetyAlertBanner()?.severity === "danger"
+                    ? "rounded-lg bg-destructive/20 border border-destructive/70 px-2 py-1 mt-0.5"
+                    : "rounded-lg bg-amber-500/20 border border-amber-400/60 px-2 py-1 mt-0.5"
+                }
+              >
+                <Text
+                  class={
+                    safetyAlertBanner()?.severity === "danger"
+                      ? "text-red-200 text-[11px] font-semibold"
+                      : "text-amber-200 text-[11px] font-medium"
+                  }
+                  style={{ numberOfLines: 2 }}
+                >
+                  {`⚠ ${safetyAlertBanner()?.text ?? ""}`}
+                </Text>
+              </View>
+            </If>
+            <If when={shouldShowRawBlockerPill()}>
               <View
                 testID="body-map-blocker-pill"
                 class="rounded-lg bg-amber-500/20 border border-amber-400/60 px-2 py-1 mt-0.5"
@@ -1307,15 +1375,6 @@ export function BodySpaceView(props: {
               <Text class="text-stage-fg text-[11px] flex-1" style={{ numberOfLines: 2 }}>
                 {mgmtBanner() ?? ""}
               </Text>
-              <If when={isX5Ws() && status().connected && !companionPermitted()}>
-                <Button
-                  disabled={mgmtLocked()}
-                  onPress={() => void switchRobotMode("COMPANION_INTERACT")}
-                  class="px-2 py-0.5 rounded-full bg-primary active:opacity-75 disabled:opacity-40"
-                >
-                  <Text class="text-primary-foreground text-[10px] font-semibold">切至伴侣</Text>
-                </Button>
-              </If>
               <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
                 <Text class="text-stage-pill-muted text-[11px]">×</Text>
               </Button>

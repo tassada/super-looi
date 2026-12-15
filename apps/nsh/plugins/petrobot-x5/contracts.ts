@@ -284,6 +284,12 @@ export interface EbcMapSnapshotResponse {
   readonly guard_state?: string;
   readonly slam_intent?: string;
   readonly companion_permitted?: boolean;
+  readonly teleop_permitted?: boolean;
+  readonly trigger_bits?: number;
+  readonly estop?: boolean;
+  readonly low_battery_latched?: boolean;
+  readonly perception_guard_blocking?: boolean;
+  readonly perception_guard_reason?: string;
   readonly blocker?: string;
   readonly blocker_label?: string;
   readonly near_obstacle_m?: number | null;
@@ -379,11 +385,14 @@ export interface EbcState {
   readonly trigger_bits?: number;
   readonly trigger_names?: readonly string[];
   readonly companion_permitted?: boolean;
+  readonly teleop_permitted?: boolean;
   readonly estop: boolean;
   readonly human_preempted?: boolean;
   readonly battery_pct: number;
   readonly low_battery_latched?: boolean;
   readonly cliff_blocking?: boolean;
+  readonly perception_guard_blocking?: boolean;
+  readonly perception_guard_reason?: string;
   readonly near_obstacle_m?: number | null;
   readonly blocker?: string;
   readonly blocker_label?: string;

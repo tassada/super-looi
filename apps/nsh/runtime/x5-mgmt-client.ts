@@ -229,6 +229,12 @@ export function hasVisualSnapshotChanged(
     (prev.guard_state ?? "") !== (next.guard_state ?? "") ||
     (prev.slam_intent ?? "") !== (next.slam_intent ?? "") ||
     Boolean(prev.companion_permitted) !== Boolean(next.companion_permitted) ||
+    Boolean(prev.teleop_permitted) !== Boolean(next.teleop_permitted) ||
+    (prev.trigger_bits ?? 0) !== (next.trigger_bits ?? 0) ||
+    Boolean(prev.estop) !== Boolean(next.estop) ||
+    Boolean(prev.low_battery_latched) !== Boolean(next.low_battery_latched) ||
+    Boolean(prev.perception_guard_blocking) !== Boolean(next.perception_guard_blocking) ||
+    (prev.perception_guard_reason ?? "") !== (next.perception_guard_reason ?? "") ||
     (prev.blocker ?? "") !== (next.blocker ?? "") ||
     (prev.blocker_label ?? "") !== (next.blocker_label ?? "") ||
     (prev.near_obstacle_m ?? null) !== (next.near_obstacle_m ?? null) ||
