@@ -280,6 +280,7 @@ export interface PluginBodyX5Endpoint {
   readonly host: string;
   readonly port: number;
   readonly token?: string;
+  readonly clientId?: string;
   readonly mode: string;
   readonly connected: boolean;
 }
@@ -310,6 +311,12 @@ export interface PluginBodyCapability {
   ): Dispose;
   isTransportCalibrated?(): boolean;
   x5Endpoint?(): PluginBodyX5Endpoint | null;
+  syncX5Config?(patch: {
+    readonly x5Host?: string;
+    readonly x5Port?: number;
+    readonly x5Token?: string;
+    readonly x5ClientId?: string;
+  }): Promise<void>;
   discoverX5?(timeoutMs?: number): Promise<readonly PluginBodyX5Discovered[]>;
 }
 

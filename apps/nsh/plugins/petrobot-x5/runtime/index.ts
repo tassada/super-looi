@@ -695,15 +695,23 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "push_policy":
         await this.pushPolicyToRobot();
         return this.ctx.getState();
-      case "acquire_lease":
-        await this.acquireControlLease({
+      case "acquire_lease": {
+        const res = await this.acquireControlLease({
           forceTakeover: command.forceTakeover,
           ttlSec: command.ttlSec,
         });
+        if (!res.ok && !res.legacy_unsupported) {
+          throw new Error(this.formatCommandError(res as unknown as Record<string, unknown>, "获取控制权失败"));
+        }
         return this.ctx.getState();
-      case "release_lease":
-        await this.releaseControlLease({ force: command.force });
+      }
+      case "release_lease": {
+        const res = await this.releaseControlLease({ force: command.force });
+        if (!res.ok && !res.legacy_unsupported) {
+          throw new Error(this.formatCommandError(res as unknown as Record<string, unknown>, "释放控制权失败"));
+        }
         return this.ctx.getState();
+      }
       case "auto_discover":
         await this.autoDiscoverAndConnect();
         return this.ctx.getState();
@@ -716,7 +724,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "save_place": {
         const name = command.name.trim();
         if (name) {
-          await this.client.savePlace({
+          const res = await this.client.savePlace({
             name,
             category: command.category,
             use_current_pose:
@@ -725,6 +733,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
             y: command.y,
             yaw: command.yaw,
           });
+          this.assertMutationOk(res, `保存地点「${name}」失败`);
           await this.fetchPlaces().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
@@ -733,7 +742,8 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "delete_place": {
         const name = command.name.trim();
         if (name) {
-          await this.client.deletePlace(name);
+          const res = await this.client.deletePlace(name);
+          this.assertMutationOk(res, `删除地点「${name}」失败`);
           await this.fetchPlaces().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
@@ -742,11 +752,12 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "enroll_person": {
         const displayName = command.displayName.trim();
         if (displayName) {
-          await this.client.enrollPerson({
+          const res = await this.client.enrollPerson({
             display_name: displayName,
             person_id: command.personId,
             append: command.append,
           });
+          this.assertMutationOk(res, `人员「${displayName}」建档失败`);
           await this.fetchPersons().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
@@ -756,7 +767,8 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
         const personId = command.personId.trim();
         const name = command.name.trim();
         if (personId && name) {
-          await this.client.renamePerson(personId, name);
+          const res = await this.client.renamePerson(personId, name);
+          this.assertMutationOk(res, "重命名成员失败");
           await this.fetchPersons().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
@@ -765,7 +777,8 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "delete_person": {
         const personId = command.personId.trim();
         if (personId) {
-          await this.client.deletePerson(personId);
+          const res = await this.client.deletePerson(personId);
+          this.assertMutationOk(res, "删除成员失败");
           await this.fetchPersons().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
@@ -777,14 +790,16 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
       case "set_map_mode": {
         const mode = command.mode.trim();
         if (mode) {
-          await this.client.setMapMode(mode);
+          const res = await this.client.setMapMode(mode);
+          this.assertMutationOk(res, "模式切换失败");
           await this.fetchMapStatus().catch(() => {});
           await this.client.refreshSnapshots().catch(() => {});
         }
         return this.ctx.getState();
       }
       case "reset_map": {
-        await this.client.resetMap(command.confirm);
+        const res = await this.client.resetMap(command.confirm);
+        this.assertMutationOk(res, "重置地图失败");
         this.ctx.setState((prev) => ({ ...prev, mapSnapshot: null }));
         await this.fetchMapStatus().catch(() => {});
         await this.client.refreshSnapshots().catch(() => {});
@@ -945,18 +960,24 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     const nextHost = ep.host.trim();
     const nextPort = parsePort(ep.port, DEFAULT_X5_PORT);
     const nextToken = (ep.token ?? "").trim();
+    const nextClientId =
+      typeof ep.clientId === "string" && ep.clientId.trim()
+        ? normalizeEbcClientId(ep.clientId)
+        : state.config.clientId;
     const tokenChanged = nextToken !== this.syncedBodyToken;
     this.syncedBodyToken = nextToken;
 
     const changed =
       nextHost !== state.config.x5Host ||
       nextPort !== state.config.x5Port ||
+      nextClientId !== state.config.clientId ||
       state.connectionSource !== "body_sync" ||
       tokenChanged;
 
     if (changed) {
       this.ctx.storage.set(STORAGE_HOST, nextHost);
       this.ctx.storage.set(STORAGE_PORT, nextPort);
+      this.ctx.storage.set(STORAGE_CLIENT_ID, nextClientId);
       this.ctx.storage.set(STORAGE_CONNECTION_SOURCE, "body_sync");
       this.ctx.setState((prev) => {
         const next: PetRobotX5State = {
@@ -966,6 +987,7 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
             ...prev.config,
             x5Host: nextHost,
             x5Port: nextPort,
+            clientId: nextClientId,
             hasApiToken: prev.config.hasApiToken || Boolean(nextToken),
           },
         };
@@ -1161,13 +1183,42 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
     this.faceLease?.setGaze(null);
   }
 
+  private formatCommandError(res: Record<string, unknown>, fallback: string): string {
+    const extract = (obj: Record<string, unknown> | null | undefined): string | null => {
+      if (!obj || typeof obj !== "object") return null;
+      for (const key of ["message", "detail", "reason", "error"] as const) {
+        const val = obj[key];
+        if (typeof val === "string" && val.trim().length > 0) return val.trim();
+      }
+      if (typeof obj.reason_code === "string" && obj.reason_code.trim().length > 0) {
+        return `${fallback} (${obj.reason_code.trim()})`;
+      }
+      return null;
+    };
+    const top = extract(res);
+    if (top) return top;
+    const nested =
+      typeof res.result === "object" && res.result !== null
+        ? extract(res.result as Record<string, unknown>)
+        : null;
+    if (nested) return nested;
+    const status = typeof res.status === "number" ? res.status : 0;
+    return status > 0 ? `${fallback} (HTTP ${status})` : fallback;
+  }
+
+  private assertMutationOk(res: Record<string, unknown>, fallback: string): void {
+    if (res.ok === false || res.accepted === false) {
+      throw new Error(this.formatCommandError(res, fallback));
+    }
+  }
+
   private async applyCapabilitiesUpdate(
     patch: Partial<DeepanoBotCapabilitiesConfig>,
   ): Promise<void> {
     const prevCaps = this.ctx.getState().config.enabledCapabilities;
     const nextCaps: DeepanoBotCapabilitiesConfig = {
-      queryState: patch.queryState ?? prevCaps.queryState,
-      safetyStop: patch.safetyStop ?? prevCaps.safetyStop,
+      queryState: true,
+      safetyStop: true,
       directExpress: patch.directExpress ?? prevCaps.directExpress,
       modeSwitch: patch.modeSwitch ?? prevCaps.modeSwitch,
       mapNav: patch.mapNav ?? prevCaps.mapNav,
@@ -1263,6 +1314,16 @@ export class PetRobotX5Plugin implements PluginRuntime<PetRobotX5Command, PetRob
 
     await this.syncVisionSubscription();
     if (endpointChanged) {
+      if (this.ctx.body?.syncX5Config) {
+        await this.ctx.body
+          .syncX5Config({
+            x5Host: nextHost,
+            x5Port: nextPort,
+            x5ClientId: nextClientId,
+            ...(patch.apiToken !== undefined ? { x5Token: patch.apiToken.trim() } : {}),
+          })
+          .catch(() => {});
+      }
       await this.client.reconnect();
     } else if (speedChanged) {
       await this.pushPolicyToRobot().catch(() => {});

@@ -8,15 +8,19 @@ import {
   MOVE_HEARTBEAT_MS,
   SimulatedBleTransport,
   X5WsTransport,
+  X5_DEFAULT_CLIENT_ID,
   X5_DEFAULT_HOST,
   X5_DEFAULT_PORT,
+  normalizeX5ClientId,
   type CharacteristicKey,
   type HeadPayloadKey,
   type LooiConnectTarget,
   type LooiDeviceCandidate,
   type LooiPowerStatus,
   type NativeBleAdapter,
+  type X5ControlLease,
   type X5DiscoveredRobot,
+  type X5LeaseConflictInfo,
   type X5WebSocketFactory,
 } from "../../../packages/looi-driver/src/index.js";
 import type { Vault } from "./vault.js";
@@ -80,6 +84,14 @@ export interface BodyConfiguration {
   x5Host?: string;
   x5Port?: number;
   x5Token?: string;
+  x5ClientId?: string;
+}
+
+export interface BodyX5LeaseConflict {
+  readonly reasonCode: string;
+  readonly holderClientId: string;
+  readonly remainingSec: number;
+  readonly atMs: number;
 }
 
 export interface BodyMotionVector {
@@ -194,6 +206,7 @@ export interface BodyStatusSnapshot {
   candidates: LooiDeviceCandidate[];
   lastVerifiedAt: string | null;
   error: string | null;
+  x5LeaseConflict?: BodyX5LeaseConflict | null;
 }
 
 export type BodyControlAction =
@@ -753,6 +766,7 @@ export class BodyRuntime {
     x5Host: X5_DEFAULT_HOST,
     x5Port: X5_DEFAULT_PORT,
     x5Token: "",
+    x5ClientId: X5_DEFAULT_CLIENT_ID,
   };
   private nativePort: NativeBlePort | null = null;
   private nativeAdapter: NshNativeBleAdapter | null = null;
@@ -760,6 +774,7 @@ export class BodyRuntime {
   private simTransport: SimulatedBleTransport | null = null;
   private x5Transport: X5WsTransport | null = null;
   private x5Capabilities: Record<string, unknown> | null = null;
+  private x5LeaseConflict: BodyX5LeaseConflict | null = null;
   private x5WsPath = "/ws/ebc/v1";
   private readonly discoveredX5 = new Map<string, X5DiscoveredRobot>();
   private readonly x5WebSocketFactory?: X5WebSocketFactory;
@@ -902,6 +917,9 @@ export class BodyRuntime {
       }
       if (typeof parsed?.x5Token === "string") {
         this.config.x5Token = parsed.x5Token.trim();
+      }
+      if (typeof parsed?.x5ClientId === "string" && parsed.x5ClientId.trim()) {
+        this.config.x5ClientId = normalizeX5ClientId(parsed.x5ClientId);
       }
     } catch {
       // Ignore malformed stored body configuration.
@@ -1052,16 +1070,20 @@ export class BodyRuntime {
     if (
       this.closed ||
       !this.foregroundActive ||
-      this.config.mode !== "real_ble" ||
       !this.config.autoConnect ||
       !this.config.savedDeviceId ||
-      this.manualDisconnectHold ||
-      !this.nativePort ||
-      !this.nativeAdapter
+      this.manualDisconnectHold
     ) {
       return false;
     }
-    if (this.nativePort.permission() !== "granted") {
+    if (this.config.mode === "real_ble") {
+      if (!this.nativePort || !this.nativeAdapter) {
+        return false;
+      }
+      if (this.nativePort.permission() !== "granted") {
+        return false;
+      }
+    } else if (this.config.mode !== "x5_ws") {
       return false;
     }
     const snap = this.supervisor.getSnapshot();
@@ -1107,7 +1129,7 @@ export class BodyRuntime {
           return;
         }
         let resolvedName = savedName;
-        if (attempt % 2 === 1 && this.nativeAdapter) {
+        if (this.config.mode === "real_ble" && attempt % 2 === 1 && this.nativeAdapter) {
           const found = await this.nativeAdapter.waitForDevice(
             savedId,
             this.silentScanWindowMs,
@@ -1127,14 +1149,18 @@ export class BodyRuntime {
           silent: true,
         });
         if (request !== this.connectionRequest) return;
-        const nativeStatus = this.nativePort?.status();
+        const nativeStatus = this.config.mode === "real_ble" ? this.nativePort?.status() : null;
         this.connectedDeviceId = nativeStatus?.deviceId || savedId;
-        this.connectedDeviceName = nativeStatus?.deviceName || resolvedName;
+        this.connectedDeviceName =
+          nativeStatus?.deviceName ||
+          (this.config.mode === "x5_ws" ? this.connectedDeviceName || resolvedName : resolvedName);
         this.config.savedDeviceId = this.connectedDeviceId;
         this.config.savedDeviceName = this.connectedDeviceName;
         this.saveVault();
         this.autoReconnectAttempt = 0;
         this.lastError = null;
+        this.x5LeaseConflict = null;
+        this.notifyStatusListeners();
         void this.readPowerStatus().catch(() => {});
       } catch {
         // Silent background watch intentionally suppresses transient errors/timeouts,
@@ -1289,12 +1315,15 @@ export class BodyRuntime {
     if (mode === "x5_ws") {
       const host = (this.config.x5Host ?? X5_DEFAULT_HOST).trim() || X5_DEFAULT_HOST;
       const port = this.resolveX5Port();
+      const clientId = this.resolveX5ClientId();
       this.x5Capabilities = null;
+      this.x5LeaseConflict = null;
       const x5 = new X5WsTransport({
         host,
         port,
         wsPath: this.x5WsPath,
         apiToken: this.config.x5Token ?? "",
+        clientId,
         webSocketFactory: this.x5WebSocketFactory,
         onCalibrationReady: (info) => {
           if (info.capabilities && typeof info.capabilities === "object") {
@@ -1307,6 +1336,29 @@ export class BodyRuntime {
             this.connectedDeviceName = alignment.displayName;
             this.notifyStatusListeners();
           }
+        },
+        onLeaseChange: (lease: X5ControlLease | null) => {
+          if (!lease || !lease.active || lease.holder_client_id === this.resolveX5ClientId()) {
+            if (this.x5LeaseConflict !== null) {
+              this.x5LeaseConflict = null;
+              this.notifyStatusListeners();
+            }
+          }
+        },
+        onLeaseConflict: (info: X5LeaseConflictInfo) => {
+          const holder =
+            (info.holder_client_id || info.lease?.holder_client_id || "").trim() || "other-client";
+          const rem =
+            typeof info.lease?.remaining_sec === "number" && Number.isFinite(info.lease.remaining_sec)
+              ? Math.max(0, info.lease.remaining_sec)
+              : 0;
+          this.x5LeaseConflict = {
+            reasonCode: info.reason_code || "CONTROL_LEASE_HELD",
+            holderClientId: holder,
+            remainingSec: rem,
+            atMs: Date.now(),
+          };
+          this.notifyStatusListeners();
         },
       });
       this.x5Transport = x5;
@@ -1325,6 +1377,10 @@ export class BodyRuntime {
     return typeof raw === "number" && Number.isInteger(raw) && raw > 0 && raw <= 65535
       ? raw
       : X5_DEFAULT_PORT;
+  }
+
+  private resolveX5ClientId(): string {
+    return normalizeX5ClientId(this.config.x5ClientId);
   }
 
   public isTransportCalibrated(): boolean {
@@ -1516,6 +1572,7 @@ export class BodyRuntime {
     readonly host: string;
     readonly port: number;
     readonly token?: string;
+    readonly clientId: string;
     readonly mode: BodyConnectionMode;
     readonly connected: boolean;
   } | null {
@@ -1532,6 +1589,7 @@ export class BodyRuntime {
       host,
       port,
       ...(token ? { token } : {}),
+      clientId: this.resolveX5ClientId(),
       mode: this.config.mode,
       connected,
     };
@@ -1651,7 +1709,7 @@ export class BodyRuntime {
     const url = `http://${host}:${port}${path.startsWith("/") ? path : `/${path}`}`;
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "X-Client-Id": "super-looi-deepanobot",
+      "X-Client-Id": this.resolveX5ClientId(),
       ...(token ? { "X-EBC-Token": token } : {}),
       ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
     };
@@ -1738,6 +1796,7 @@ export class BodyRuntime {
       candidates: [...this.candidates],
       lastVerifiedAt: snap.lastVerifiedAt,
       error: this.scanning || this.connecting ? null : this.lastError,
+      x5LeaseConflict: connected && this.config.mode === "x5_ws" ? this.x5LeaseConflict : null,
     };
   }
 
@@ -1769,6 +1828,13 @@ export class BodyRuntime {
       const nextToken = patch.x5Token.trim();
       if (nextToken !== (this.config.x5Token ?? "")) {
         this.config.x5Token = nextToken;
+        x5ConfigChanged = true;
+      }
+    }
+    if (patch.x5ClientId !== undefined) {
+      const nextClientId = normalizeX5ClientId(patch.x5ClientId);
+      if (nextClientId !== this.resolveX5ClientId()) {
+        this.config.x5ClientId = nextClientId;
         x5ConfigChanged = true;
       }
     }
@@ -1826,6 +1892,8 @@ export class BodyRuntime {
         this.connectedDeviceName = `PetRobot X5 (${x5Host})`;
         if (modeChanged && this.discoverX5Robots) {
           void this.scan(5000);
+        } else if (this.config.autoConnect && this.config.savedDeviceId) {
+          this.scheduleAutoReconnect(true);
         }
       } else if (
         this.config.mode === "real_ble" &&
@@ -1836,10 +1904,9 @@ export class BodyRuntime {
         this.scheduleAutoReconnect(true);
       }
     } else if (
-      this.config.mode === "real_ble" &&
       this.config.autoConnect &&
       this.config.savedDeviceId &&
-      this.nativePort
+      (this.config.mode === "x5_ws" || (this.config.mode === "real_ble" && this.nativePort))
     ) {
       this.scheduleAutoReconnect(true);
     }

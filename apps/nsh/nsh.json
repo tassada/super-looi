@@ -53,7 +53,10 @@
           "port": 18095,
           "methods": [
             "GET",
-            "POST"
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
           ]
         },
         {

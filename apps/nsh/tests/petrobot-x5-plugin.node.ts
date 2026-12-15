@@ -1784,3 +1784,128 @@ test("Roadtest audit Bucket 4+5: voice omits control_looi_body on x5_ws, local s
 
   await h.plugin.stop();
 });
+
+test("P0 chassis config alignment: locked safety switches, HTTP 400 error surfacing, two-way clientId sync, and x5_ws auto-reconnect", async () => {
+  const syncedPatches: Array<Record<string, unknown>> = [];
+  const h = createHarness({
+    body: {
+      status: () => ({ motion: { speed: 0, turn: 0 } }) as any,
+      subscribeStatus: () => () => {},
+      pulse: async () => ({ status: "verified" }) as any,
+      acquireServo: async () => ({}) as any,
+      x5Endpoint: () => ({
+        host: "192.168.3.44",
+        port: 18095,
+        clientId: "super-looi-deepanobot",
+        mode: "x5_ws",
+        connected: true,
+      }),
+      syncX5Config: async (patch) => {
+        syncedPatches.push(patch as Record<string, unknown>);
+      },
+    },
+  });
+  await h.plugin.start();
+
+  // P0-5: queryState and safetyStop stay locked true even when patched false
+  await h.plugin.handleCommand({
+    type: "update_capabilities",
+    patch: { queryState: false, safetyStop: false, mapNav: true },
+  });
+  assert.equal(h.getState().config.enabledCapabilities.queryState, true);
+  assert.equal(h.getState().config.enabledCapabilities.safetyStop, true);
+  assert.equal(h.getState().config.enabledCapabilities.mapNav, true);
+
+  // P0-1: updating clientId/apiToken syncs back to BodyRuntime so same device never self-locks lease
+  await h.plugin.handleCommand({
+    type: "update_config",
+    clientId: "ios-phone-main",
+    apiToken: "tok-abc",
+  });
+  assert.ok(
+    syncedPatches.some((p) => p.x5ClientId === "ios-phone-main" && p.x5Token === "tok-abc"),
+    "expected update_config to push clientId & token back to BodyRuntime.syncX5Config",
+  );
+
+  // P0-4: save_place returning ok=false / HTTP 400 MUST throw instead of faking success
+  const clientAny = (h.plugin as any).client;
+  const origSavePlace = clientAny.savePlace.bind(clientAny);
+  clientAny.savePlace = async () => ({
+    ok: false,
+    accepted: false,
+    status: 400,
+    reason_code: "MAP_POSE_INVALID",
+    message: "当前位姿无效，无法标记地点",
+  });
+  await assert.rejects(
+    () => h.plugin.handleCommand({ type: "save_place", name: "厨房", useCurrentPose: true }),
+    /当前位姿无效/,
+  );
+  clientAny.savePlace = origSavePlace;
+  await h.plugin.stop();
+
+  // P0-6: BodyRuntime x5_ws auto-reconnects after unexpected WS drop when autoConnect=true
+  let openCount = 0;
+  let activeSocket: any = null;
+  const wsFactory = () => {
+    openCount += 1;
+    const listeners = new Map<string, Set<(ev: any) => void>>();
+    const sock = {
+      readyState: 0,
+      send(raw: string) {
+        if (raw.includes('"hello"')) {
+          setTimeout(() => {
+            listeners.get("message")?.forEach((fn) =>
+              fn({
+                data: JSON.stringify({
+                  type: "hello",
+                  protocol: "ebc/1",
+                  protocol_version: 1,
+                  display_name: "PetRobot X5-1",
+                  calibrated: true,
+                  deadzone: 0,
+                }),
+              }),
+            );
+          }, 5);
+        }
+      },
+      close() {
+        this.readyState = 3;
+      },
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      emitDrop() {
+        this.readyState = 3;
+        listeners.get("close")?.forEach((fn) => fn({ code: 1006, reason: "wifi_drop" }));
+      },
+    };
+    activeSocket = sock;
+    setTimeout(() => {
+      sock.readyState = 1;
+      listeners.get("open")?.forEach((fn) => fn({}));
+    }, 5);
+    return sock;
+  };
+  const { BodyRuntime } = await import("../runtime/body");
+  const rt = new BodyRuntime({
+    vault: { get: () => null, set: () => {}, delete: () => {} } as any,
+    reconnectBackoffMs: [30, 60],
+    x5WebSocketFactory: wsFactory as any,
+  });
+  await rt.configure({ mode: "x5_ws", x5Host: "192.168.3.44", x5Port: 18095, autoConnect: true });
+  await rt.connect({ deviceId: "x5-ws://192.168.3.44:18095", deviceName: "X5-1" });
+  assert.equal(rt.status().connected, true);
+  assert.equal(openCount, 1);
+
+  activeSocket.emitDrop();
+  await new Promise((r) => setTimeout(r, 140));
+  assert.ok(openCount >= 2, `expected x5_ws auto-reconnect after drop, got openCount=${openCount}`);
+  assert.equal(rt.status().connected, true);
+  await rt.close();
+});

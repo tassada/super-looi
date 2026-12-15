@@ -287,6 +287,30 @@ export function createBodyCapability(
     recentSensorPackets: () => body.recentSensorPackets(),
     isTransportCalibrated: () => body.isTransportCalibrated(),
     x5Endpoint: () => body.getX5Endpoint(),
+    syncX5Config: async (patch) => {
+      const cur = body.configuration();
+      const nextPatch: Partial<{
+        x5Host: string;
+        x5Port: number;
+        x5Token: string;
+        x5ClientId: string;
+      }> = {};
+      if (patch.x5Host !== undefined && patch.x5Host.trim() && patch.x5Host.trim() !== cur.x5Host) {
+        nextPatch.x5Host = patch.x5Host.trim();
+      }
+      if (patch.x5Port !== undefined && patch.x5Port !== cur.x5Port) {
+        nextPatch.x5Port = patch.x5Port;
+      }
+      if (patch.x5Token !== undefined && patch.x5Token.trim() !== (cur.x5Token ?? "")) {
+        nextPatch.x5Token = patch.x5Token.trim();
+      }
+      if (patch.x5ClientId !== undefined && patch.x5ClientId.trim() !== (cur.x5ClientId ?? "")) {
+        nextPatch.x5ClientId = patch.x5ClientId.trim();
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        await body.configure(nextPatch);
+      }
+    },
     discoverX5: (timeoutMs?: number) => body.discoverX5Endpoints(timeoutMs),
     subscribeSensorPackets: (listener, scope) => {
       const unsub = body.subscribeSensorPackets(listener);

@@ -39,6 +39,7 @@ ${deviceControlInstructions}
 export interface VoicePromptBodyCapabilities {
   readonly headPitch?: boolean;
   readonly fillLight?: boolean;
+  readonly mapBuilding?: boolean;
 }
 
 export function voiceInstructions(
@@ -49,19 +50,29 @@ export function voiceInstructions(
   const current = language === "en-US" ? "English" : "Simplified Chinese";
   const headSupported = bodyCapabilities?.headPitch !== false;
   const lightSupported = bodyCapabilities?.fillLight !== false;
+  const isX5Chassis = bodyCapabilities?.mapBuilding === true;
   let baseInstructions: string = voicePrompts.instructions;
-  if (!headSupported || !lightSupported) {
+  const unsupportedHardware: string[] = [];
+  if (!headSupported) unsupportedHardware.push("抬头/低头俯仰");
+  if (!lightSupported) unsupportedHardware.push("机载补光灯");
+  const unsupportedClause =
+    unsupportedHardware.length > 0
+      ? `当前底盘无${unsupportedHardware.join("和")}硬件，严禁调用或承诺执行这些动作，被问及时请如实告知当前底盘不支持。`
+      : "";
+  if (isX5Chassis) {
+    baseInstructions = baseInstructions.replace(
+      "3. 机器人底座：仅用户操作机器人自身抬头、移动、补光灯或查电量时调 control_looi_body，仅据回执报告结果。",
+      `3. 机器人底座（PetRobot X5）：用户要求移动、微动作、跟人、导航、查状态/电量或急停时调用对应 petrobot_* 工具，严禁调用已停用的 control_looi_body，仅据回执报告结果。${unsupportedClause}`,
+    );
+  } else if (!headSupported || !lightSupported) {
     const supportedActions: string[] = [];
     if (headSupported) supportedActions.push("抬头");
     supportedActions.push("移动");
     if (lightSupported) supportedActions.push("补光灯");
     supportedActions.push("查电量");
-    const unsupportedHardware: string[] = [];
-    if (!headSupported) unsupportedHardware.push("抬头/低头俯仰");
-    if (!lightSupported) unsupportedHardware.push("机载补光灯");
     baseInstructions = baseInstructions.replace(
       "3. 机器人底座：仅用户操作机器人自身抬头、移动、补光灯或查电量时调 control_looi_body，仅据回执报告结果。",
-      `3. 机器人底座：仅用户操作机器人自身${supportedActions.join("、")}时调 control_looi_body，仅据回执报告结果。当前底盘无${unsupportedHardware.join("和")}硬件，严禁调用或承诺执行这些动作，被问及时请如实告知当前底盘不支持。`,
+      `3. 机器人底座：仅用户操作机器人自身${supportedActions.join("、")}时调 control_looi_body，仅据回执报告结果。${unsupportedClause}`,
     );
   }
   return (

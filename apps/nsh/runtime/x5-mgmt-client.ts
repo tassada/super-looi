@@ -52,7 +52,9 @@ export function resolveX5HttpTimeoutMs(method: string, path: string): number {
     clean === "/api/mgmt/v1/map/mode" ||
     clean === "/api/mgmt/v1/map/reset" ||
     clean === "/api/mgmt/v1/stack/select" ||
-    clean === "/api/mgmt/v1/nav/goto"
+    clean === "/api/mgmt/v1/nav/goto" ||
+    clean === "/api/mgmt/v1/persons/enroll" ||
+    clean === "/api/ebc/v1/intent"
   ) {
     return X5_HTTP_LONG_MUTATION_TIMEOUT_MS;
   }
@@ -100,17 +102,26 @@ export function formatX5ErrorMessage(
   fallback: string,
 ): string {
   const data = res.data as Record<string, unknown> | null;
-  if (data) {
+  const extract = (obj: Record<string, unknown> | null | undefined): string | null => {
+    if (!obj || typeof obj !== "object") return null;
     for (const key of ["message", "detail", "reason", "error"] as const) {
-      const val = data[key];
+      const val = obj[key];
       if (typeof val === "string" && val.trim().length > 0) {
         return val.trim();
       }
     }
-    if (typeof data.reason_code === "string" && data.reason_code.trim().length > 0) {
-      return `${fallback} (${data.reason_code.trim()})`;
+    if (typeof obj.reason_code === "string" && obj.reason_code.trim().length > 0) {
+      return `${fallback} (${obj.reason_code.trim()})`;
     }
-  }
+    return null;
+  };
+  const top = extract(data);
+  if (top) return top;
+  const nested =
+    data && typeof data.result === "object" && data.result !== null
+      ? extract(data.result as Record<string, unknown>)
+      : null;
+  if (nested) return nested;
   return res.status > 0 ? `${fallback} (HTTP ${res.status})` : fallback;
 }
 
@@ -430,6 +441,16 @@ export function createX5MgmtClient(request: X5HttpRequester) {
 
     triggerEstop() {
       return request<X5MutationResponse>("POST", "/api/ebc/v1/estop", {});
+    },
+
+    acquireLease(options?: { readonly forceTakeover?: boolean; readonly ttlSec?: number }) {
+      const payload: Record<string, unknown> = {
+        force_takeover: Boolean(options?.forceTakeover),
+      };
+      if (typeof options?.ttlSec === "number" && Number.isFinite(options.ttlSec) && options.ttlSec > 0) {
+        payload.ttl_sec = options.ttlSec;
+      }
+      return request<X5MutationResponse>("POST", "/api/mgmt/v1/lease/acquire", payload);
     },
   };
 }

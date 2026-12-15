@@ -150,6 +150,8 @@ test("resolveX5HttpTimeoutMs gives 25s to slow stack/mode/nav mutations and 8s t
   assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/map/reset"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
   assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/stack/select"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
   assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/nav/goto"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/mgmt/v1/persons/enroll"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
+  assert.equal(resolveX5HttpTimeoutMs("POST", "/api/ebc/v1/intent"), X5_HTTP_LONG_MUTATION_TIMEOUT_MS);
   assert.equal(resolveX5HttpTimeoutMs("GET", "/api/mgmt/v1/map/snapshot?max_dim=512"), X5_HTTP_DEFAULT_TIMEOUT_MS);
   assert.equal(resolveX5HttpTimeoutMs("GET", "/api/mgmt/v1/stack"), X5_HTTP_DEFAULT_TIMEOUT_MS);
   assert.equal(resolveX5HttpTimeoutMs("POST", "/api/ebc/v1/estop"), X5_HTTP_DEFAULT_TIMEOUT_MS);
@@ -351,4 +353,82 @@ test("hasVisualSnapshotChanged ignores ts_ms/unchanged and detects visual deltas
     }),
     true,
   );
+});
+
+test("formatX5ErrorMessage extracts nested result.message and result.error for map/mode failures", () => {
+  assert.equal(
+    formatX5ErrorMessage(
+      { ok: false, status: 400, data: { ok: false, result: { ok: false, message: "daemon busy" } } },
+      "模式切换失败",
+    ),
+    "daemon busy",
+  );
+  assert.equal(
+    formatX5ErrorMessage(
+      { ok: false, status: 400, data: { ok: false, result: { ok: false, error: "mode_daemon_timeout" } } },
+      "模式切换失败",
+    ),
+    "mode_daemon_timeout",
+  );
+});
+
+test("nsh.json allows GET/POST/PUT/PATCH/DELETE on port 18095 for X5 mgmt plane", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const cfg = JSON.parse(readFileSync(resolve(import.meta.dirname, "../nsh.json"), "utf8"));
+  const rules: Array<{ port?: number; methods?: string[] }> = cfg.capabilities?.network?.http ?? [];
+  const x5Rule = rules.find((r) => r.port === 18095);
+  assert.ok(x5Rule, "port 18095 rule must exist in nsh.json");
+  for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+    assert.ok(x5Rule.methods?.includes(method), `nsh.json port 18095 must allow ${method}`);
+  }
+});
+
+test("voiceInstructions switches clause 3 from control_looi_body to petrobot_* when mapBuilding=true", async () => {
+  const { voiceInstructions } = await import("../runtime/voice/prompts");
+  const x5Prompt = voiceInstructions("zh-CN", false, {
+    headPitch: false,
+    fillLight: false,
+    mapBuilding: true,
+  });
+  assert.ok(x5Prompt.includes("petrobot_*"));
+  assert.ok(x5Prompt.includes("严禁调用已停用的 control_looi_body"));
+  assert.ok(!x5Prompt.includes("查电量时调 control_looi_body"));
+
+  const blePrompt = voiceInstructions("zh-CN", false, {
+    headPitch: true,
+    fillLight: true,
+    mapBuilding: false,
+  });
+  assert.ok(blePrompt.includes("调 control_looi_body"));
+});
+
+test("BodyRuntime uses unified x5ClientId in requestX5Http and supports acquireLease helper", async () => {
+  const { BodyRuntime } = await import("../runtime/body");
+  const origFetch = globalThis.fetch;
+  const seenHeaders: Record<string, string>[] = [];
+  const seenUrls: string[] = [];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    seenUrls.push(String(url));
+    seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, lease: { active: true, holder_client_id: "phone-custom-1" } }),
+    } as unknown as Response;
+  }) as typeof globalThis.fetch;
+  try {
+    const rt = new BodyRuntime({
+      vault: { get: () => null, set: () => {}, delete: () => {} } as any,
+    });
+    await rt.configure({ mode: "x5_ws", x5Host: "192.168.3.44", x5Port: 18095, x5ClientId: "phone-custom-1" });
+    const client = createX5MgmtClient((m, p, b) => rt.requestX5Http(m, p, b));
+    const res = await client.acquireLease({ forceTakeover: true, ttlSec: 20 });
+    assert.equal(res.ok, true);
+    assert.equal(seenUrls[0], "http://192.168.3.44:18095/api/mgmt/v1/lease/acquire");
+    assert.equal(seenHeaders[0]?.["X-Client-Id"], "phone-custom-1");
+    assert.equal(rt.getX5Endpoint()?.clientId, "phone-custom-1");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

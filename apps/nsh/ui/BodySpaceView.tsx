@@ -155,6 +155,7 @@ export function BodySpaceView(props: {
   const mgmtGate = createSingleFlightGate();
   let transitionRequestedAtMs = 0;
   const resetConfirmOpen = signal(false);
+  const pendingStackKind = signal<string | null>(null);
   const markPlaceOpen = signal(false);
   const markPlaceName = signal("");
   const mappingPickerOpen = signal(false);
@@ -315,7 +316,21 @@ export function BodySpaceView(props: {
       }
       const res = await props.store.x5Mgmt.setMapMode(mode);
       if (res.ok && res.data?.ok !== false) {
-        const nextMode = String(res.data?.active_mode || mode);
+        const rawData = res.data as Record<string, unknown> | null;
+        const nestedState =
+          rawData && typeof rawData.state === "object" && rawData.state !== null
+            ? (rawData.state as Record<string, unknown>)
+            : null;
+        const nestedResult =
+          rawData && typeof rawData.result === "object" && rawData.result !== null
+            ? (rawData.result as Record<string, unknown>)
+            : null;
+        const nextMode = String(
+          res.data?.active_mode ||
+            nestedState?.active_mode ||
+            nestedResult?.active_mode ||
+            mode,
+        );
         showMgmtBanner(`已切换至 ${formatModeLabel(nextMode)}`);
         if (!nextMode.toUpperCase().includes("MAP") && !nextMode.toUpperCase().includes("EXPLORE")) {
           mappingPickerOpen.set(false);
@@ -330,20 +345,45 @@ export function BodySpaceView(props: {
     });
   };
 
+  const takeoverControlLease = async () => {
+    await runMgmtAction(async () => {
+      const res = await props.store.x5Mgmt.acquireLease({ forceTakeover: true });
+      if (res.ok && res.data?.ok !== false) {
+        showMgmtBanner("已成功接管底盘控制权");
+        await refreshMapStatusAndPolicy();
+      } else {
+        showMgmtBanner(formatX5ErrorMessage(res, "接管控制权失败"));
+      }
+    });
+  };
+
+  const requestSelectVisualStack = (stackKind: string) => {
+    if (currentStackKind() === stackKind) {
+      showMgmtBanner(`视觉栈已处于 ${stackKind}`);
+      return;
+    }
+    pendingStackKind.set(stackKind);
+  };
+
   const selectVisualStack = async (stackKind: string) => {
+    pendingStackKind.set(null);
     await runMgmtAction(async () => {
       const res = await props.store.x5Mgmt.selectStack(stackKind);
       if (res.ok && res.data?.ok !== false) {
-        mapEpoch += 1;
-        mapSnapshot.set(null);
         if (isAsyncStackTransitionStarted(res.data)) {
+          mapEpoch += 1;
+          mapSnapshot.set(null);
           markLocalTransitionStarted(`正在切换视觉栈至 ${stackKind}…`, res.data?.stack ?? null);
           showMgmtBanner(`正在切换视觉栈至 ${stackKind}（约需 45–60 秒），就绪后自动解锁…`);
         } else {
           if (res.data?.stack) {
             stackStatus.set(res.data.stack);
           }
-          showMgmtBanner(`视觉栈已处于 ${stackKind}`);
+          showMgmtBanner(
+            typeof res.data?.message === "string" && res.data.message.trim()
+              ? res.data.message.trim()
+              : `视觉栈已处于 ${stackKind}`,
+          );
           await refreshMapStatusAndPolicy();
         }
       } else {
@@ -1043,6 +1083,25 @@ export function BodySpaceView(props: {
                   </Text>
                 </View>
               </If>
+              <If when={isX5Ws() && status().connected && Boolean(status().x5LeaseConflict)}>
+                <View
+                  testID="body-lease-conflict-banner"
+                  class="rounded-xl bg-amber-500/20 border border-amber-400/60 px-2.5 py-1.5 flex-row items-center justify-between gap-2"
+                  style={{ pointerEvents: "auto" }}
+                >
+                  <Text class="text-amber-200 text-[11px] flex-1" style={{ numberOfLines: 2 }}>
+                    {`⚠ 控制权被「${status().x5LeaseConflict?.holderClientId ?? "其他客户端"}」占用（剩 ${Math.ceil(status().x5LeaseConflict?.remainingSec ?? 0)}s），摇杆已拦截`}
+                  </Text>
+                  <Button
+                    testID="body-lease-takeover-btn"
+                    disabled={mgmtLocked()}
+                    onPress={() => void takeoverControlLease()}
+                    class="px-2 py-0.5 rounded-full bg-amber-400 active:opacity-75 disabled:opacity-40"
+                  >
+                    <Text class="text-black text-[10px] font-semibold">接管控制权</Text>
+                  </Button>
+                </View>
+              </If>
               <If when={mgmtBanner() !== null}>
                 <View
                   class="rounded-xl bg-glass-bg border border-stage-pill-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
@@ -1152,6 +1211,24 @@ export function BodySpaceView(props: {
                 <Text class="text-amber-200 text-[11px] font-medium" style={{ numberOfLines: 2 }}>
                   {`⚠ ${mapSnapshot()?.blocker_label ?? ""}`}
                 </Text>
+              </View>
+            </If>
+            <If when={isX5Ws() && status().connected && Boolean(status().x5LeaseConflict)}>
+              <View
+                testID="body-lease-conflict-pill"
+                class="rounded-lg bg-amber-500/20 border border-amber-400/60 px-2 py-1 mt-0.5 flex-row items-center justify-between gap-2"
+              >
+                <Text class="text-amber-200 text-[11px] font-medium flex-1" style={{ numberOfLines: 2 }}>
+                  {`⚠ 控制权被「${status().x5LeaseConflict?.holderClientId ?? "其他客户端"}」占用（剩 ${Math.ceil(status().x5LeaseConflict?.remainingSec ?? 0)}s），摇杆已拦截`}
+                </Text>
+                <Button
+                  testID="body-lease-takeover-pill-btn"
+                  disabled={mgmtLocked()}
+                  onPress={() => void takeoverControlLease()}
+                  class="px-2 py-0.5 rounded-full bg-amber-400 active:opacity-75 disabled:opacity-40"
+                >
+                  <Text class="text-black text-[10px] font-semibold">接管控制权</Text>
+                </Button>
               </View>
             </If>
           </View>
@@ -2117,8 +2194,8 @@ export function BodySpaceView(props: {
                   <Button
                     testID={`body-stack-${stk().id}`}
                     selected={active()}
-                    disabled={!status().connected || mgmtLocked()}
-                    onPress={() => void selectVisualStack(stk().id)}
+                    disabled={!status().connected || mgmtLocked() || active()}
+                    onPress={() => requestSelectVisualStack(stk().id)}
                     class={
                       active()
                         ? "flex-1 min-w-32 min-h-11 rounded-xl bg-primary items-center justify-center px-2.5 py-1.5 active:opacity-75 disabled:opacity-40"
@@ -2370,11 +2447,114 @@ export function BodySpaceView(props: {
     </Scroll>
   );
 
+  const pendingStackMeta = () => {
+    const targetId = pendingStackKind();
+    if (!targetId) return null;
+    return availableStacks().find((s) => s.id === targetId) ?? null;
+  };
+
   return (
     <View class="flex-1 min-h-0">
+      <If
+        when={
+          activeTab() !== "cockpit" &&
+          (isStackTransitioning() ||
+            (isX5Ws() && status().connected && Boolean(status().x5LeaseConflict)) ||
+            mgmtBanner() !== null)
+        }
+      >
+        <View class="px-3 pt-2 gap-1.5">
+          <If when={isX5Ws() && isStackTransitioning()}>
+            <View
+              testID="body-global-stack-transition-banner"
+              class="rounded-xl bg-amber-500/20 border border-amber-400/60 px-3 py-2"
+            >
+              <Text class="text-amber-200 text-xs font-medium" style={{ numberOfLines: 2 }}>
+                {`⏳ ${stackTransitionLabel()}`}
+              </Text>
+            </View>
+          </If>
+          <If when={isX5Ws() && status().connected && Boolean(status().x5LeaseConflict)}>
+            <View
+              testID="body-global-lease-conflict-banner"
+              class="rounded-xl bg-amber-500/20 border border-amber-400/60 px-3 py-2 flex-row items-center justify-between gap-2"
+            >
+              <Text class="text-amber-200 text-xs flex-1" style={{ numberOfLines: 2 }}>
+                {`⚠ 控制权被「${status().x5LeaseConflict?.holderClientId ?? "其他客户端"}」占用（剩 ${Math.ceil(status().x5LeaseConflict?.remainingSec ?? 0)}s）`}
+              </Text>
+              <Button
+                testID="body-global-lease-takeover-btn"
+                disabled={mgmtLocked()}
+                onPress={() => void takeoverControlLease()}
+                class="px-2.5 py-1 rounded-full bg-amber-400 active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-black text-[11px] font-semibold">接管控制权</Text>
+              </Button>
+            </View>
+          </If>
+          <If when={mgmtBanner() !== null}>
+            <View
+              testID="body-global-mgmt-banner"
+              class="rounded-xl bg-card border border-border px-3 py-2 flex-row items-center justify-between gap-2"
+            >
+              <Text class="text-foreground text-xs flex-1" style={{ numberOfLines: 2 }}>
+                {mgmtBanner() ?? ""}
+              </Text>
+              <Button onPress={() => mgmtBanner.set(null)} class="px-1.5 py-0.5">
+                <Text class="text-muted-foreground text-xs">×</Text>
+              </Button>
+            </View>
+          </If>
+        </View>
+      </If>
       <RetainedPage active={activeTab() === "cockpit"}>{renderCockpitTab()}</RetainedPage>
       <If when={activeTab() === "places_persons"}>{renderPlacesPersonsTab()}</If>
       <If when={activeTab() === "capabilities"}>{renderCapabilitiesTab()}</If>
+      <If when={pendingStackKind() !== null}>
+        <View
+          class="absolute inset-0 items-center justify-center px-4"
+          style={{ backgroundColor: "rgba(0,0,0,0.55)" }}
+        >
+          <View
+            testID="body-stack-switch-confirm"
+            class="rounded-2xl bg-card border border-amber-400/70 p-3.5 gap-3"
+            style={{ width: 300, maxWidth: "100%" }}
+          >
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-foreground text-sm font-semibold">切换视觉运行栈</Text>
+              <Button
+                accessibilityLabel="关闭"
+                onPress={() => pendingStackKind.set(null)}
+                class="min-w-7 min-h-7 px-2 rounded-full bg-muted border border-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-foreground text-xs font-semibold">×</Text>
+              </Button>
+            </View>
+            <Text class="text-muted-foreground text-xs">
+              {`切换至「${pendingStackMeta()?.label || pendingStackKind() || ""}」将触发硬件急停并冷重启视觉栈（约 45–60 秒），期间无法移动。确认切换？`}
+            </Text>
+            <View class="flex-row items-center gap-2">
+              <Button
+                onPress={() => pendingStackKind.set(null)}
+                class="flex-1 h-9 rounded-xl bg-muted border border-border items-center justify-center active:opacity-75"
+              >
+                <Text class="text-foreground text-xs font-medium">取消</Text>
+              </Button>
+              <Button
+                testID="body-stack-switch-confirm-btn"
+                disabled={mgmtLocked()}
+                onPress={() => {
+                  const target = pendingStackKind();
+                  if (target) void selectVisualStack(target);
+                }}
+                class="flex-1 h-9 rounded-xl bg-primary items-center justify-center active:opacity-75 disabled:opacity-40"
+              >
+                <Text class="text-primary-foreground text-xs font-semibold">确认切换</Text>
+              </Button>
+            </View>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }

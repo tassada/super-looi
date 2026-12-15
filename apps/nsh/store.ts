@@ -3240,7 +3240,7 @@ export function createAppStore() {
       const url = `http://${host}:${port}${path.startsWith("/") ? path : `/${path}`}`;
       const headers: Record<string, string> = {
         Accept: "application/json",
-        "X-Client-Id": "super-looi-deepanobot",
+        "X-Client-Id": (cfg.x5ClientId || "").trim() || "super-looi-deepanobot",
         ...(token ? { "X-EBC-Token": token } : {}),
         ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
       };

@@ -35,7 +35,7 @@ export interface RunCascadedLlmTurnOptions {
   readonly continuingLanguage?: boolean;
   readonly history?: readonly VoiceConversationMessage[];
   readonly ambientContext?: string;
-  readonly bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean };
+  readonly bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean; readonly mapBuilding?: boolean };
   readonly previousHomeChoices?: string;
   readonly pluginContextNote?: string;
   readonly turnWaterfallNote?: string;
@@ -125,11 +125,12 @@ const BASE_INSTRUCTIONS_CACHE = new Map<string, string>();
 function cachedVoiceInstructions(
   language: ConversationLanguage,
   continuingLanguage?: boolean,
-  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean },
+  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean; readonly mapBuilding?: boolean },
 ): string {
   const headKey = bodyCapabilities?.headPitch === false ? "0" : "1";
   const lightKey = bodyCapabilities?.fillLight === false ? "0" : "1";
-  const key = `${language}:${continuingLanguage ? "1" : "0"}:${headKey}${lightKey}`;
+  const mapKey = bodyCapabilities?.mapBuilding === true ? "1" : "0";
+  const key = `${language}:${continuingLanguage ? "1" : "0"}:${headKey}${lightKey}${mapKey}`;
   let cached = BASE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
     cached = voiceInstructions(language, continuingLanguage, bodyCapabilities);

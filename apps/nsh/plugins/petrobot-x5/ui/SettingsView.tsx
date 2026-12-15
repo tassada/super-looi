@@ -550,19 +550,27 @@ export function PetRobotX5SettingsView(props: {
             <SwitchRow
               testID="deepanobot-cap-query-state"
               variant="flat"
-              label={isEn() ? "Query Robot State & Knowledge" : "查询实时状态 / 电量 / 已知地点与成员"}
-              checked={capsConfig().queryState}
-              disabled={busy() || !enabled()}
-              onChange={(checked) => toggleCapability("queryState", checked)}
+              label={
+                isEn()
+                  ? "Query Robot State & Knowledge (Locked ON)"
+                  : "查询实时状态 / 电量 / 已知地点与成员（安全基线锁定）"
+              }
+              checked={true}
+              disabled={true}
+              onChange={() => {}}
             />
             <SwitchRow
               testID="deepanobot-cap-safety-stop"
               variant="flat"
               showDivider={false}
-              label={isEn() ? "Emergency Stop & Local Stop Bailout" : "紧急停车（ESTOP）与语音本地喊停直通"}
-              checked={capsConfig().safetyStop}
-              disabled={busy() || !enabled()}
-              onChange={(checked) => toggleCapability("safetyStop", checked)}
+              label={
+                isEn()
+                  ? "Emergency Stop & Local Stop Bailout (Locked ON)"
+                  : "紧急停车（ESTOP）与语音本地喊停直通（安全基线锁定）"
+              }
+              checked={true}
+              disabled={true}
+              onChange={() => {}}
             />
           </View>
 

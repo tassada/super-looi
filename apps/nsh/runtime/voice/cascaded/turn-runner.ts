@@ -68,7 +68,7 @@ export interface CascadedVoiceSessionOptions {
   readonly isQuietHoursNow?: () => boolean;
   readonly onConversationActivity?: () => void;
   readonly controlBody?: VoiceToolHost["controlBody"];
-  readonly bodyCapabilities?: () => { readonly headPitch?: boolean; readonly fillLight?: boolean };
+  readonly bodyCapabilities?: () => { readonly headPitch?: boolean; readonly fillLight?: boolean; readonly mapBuilding?: boolean };
   readonly stopVoiceMotion?: () => Promise<unknown>;
   readonly redactSecrets?: (text: string) => string;
   readonly fetch?: typeof globalThis.fetch;

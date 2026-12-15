@@ -246,6 +246,7 @@ export interface VoiceRuntimeOptions {
   bodyCapabilities?: () => {
     readonly headPitch?: boolean;
     readonly fillLight?: boolean;
+    readonly mapBuilding?: boolean;
   };
   stopVoiceMotion?: () => Promise<unknown>;
   redactSecrets?: (text: string) => string;
