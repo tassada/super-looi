@@ -30,6 +30,7 @@ export interface VoiceBodyControlOptions {
 export interface VoiceBodyCapabilitiesHint {
   readonly headPitch?: boolean;
   readonly fillLight?: boolean;
+  readonly mapBuilding?: boolean;
 }
 
 export interface VoiceToolHost {

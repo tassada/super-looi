@@ -359,8 +359,13 @@ export function createVoiceToolDefinitions(
       }),
     );
   }
-  const isX5BodyMode = host.bodyCapabilities?.().mapBuilding === true;
-  if (host.controlBody && !isX5BodyMode) push(createControlLooiBody(host));
+  const resolvedBodyCaps =
+    typeof host.bodyCapabilities === "function"
+      ? host.bodyCapabilities()
+      : host.bodyCapabilities;
+  if (host.controlBody && resolvedBodyCaps?.mapBuilding !== true) {
+    push(createControlLooiBody(host));
+  }
   if (host.home) {
     for (const toolDef of createVoiceHomeTools(
       host.home.runtime,
