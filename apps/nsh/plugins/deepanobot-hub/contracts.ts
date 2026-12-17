@@ -132,11 +132,12 @@ export type DeepanoHubCommand =
 
 const VOICE_ESTOP_RE =
   /(?:急停|紧急停止|立刻停|马上停|快停下|停下来|别动|emergency\s+stop|stop\s+now|e-?stop)/i;
+const VOICE_ESTOP_EXACT_RE = /^(?:停|停下|停止|stop|halt)[!！。.,，\s]*$/i;
 
 export function isVoiceEstopText(text: string): boolean {
   const clean = text.trim();
   if (!clean || clean.length > 64) return false;
-  return VOICE_ESTOP_RE.test(clean);
+  return VOICE_ESTOP_RE.test(clean) || VOICE_ESTOP_EXACT_RE.test(clean);
 }
 
 /** Normalize a user-entered Hub host/URL into a clean `ws://host:port/ws/hub/v1` without query params. */

@@ -336,6 +336,15 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     assert.equal(DEFAULT_TELEOP_KEEPALIVE_MS, 83);
     assert.equal(isVoiceEstopText("立刻急停"), true);
     assert.equal(isVoiceEstopText("Emergency stop now"), true);
+    assert.equal(isVoiceEstopText("停"), true);
+    assert.equal(isVoiceEstopText("停下！"), true);
+    assert.equal(isVoiceEstopText("停止"), true);
+    assert.equal(isVoiceEstopText("stop!"), true);
+    assert.equal(isVoiceEstopText("halt"), true);
+    assert.equal(isVoiceEstopText("别停下"), false);
+    assert.equal(isVoiceEstopText("不要停止"), false);
+    assert.equal(isVoiceEstopText("don't stop"), false);
+    assert.equal(isVoiceEstopText("bus stop"), false);
     assert.equal(isVoiceEstopText("今天天气怎么样"), false);
     assert.equal(normalizeHubWsUrl("192.168.2.37:18100?token=leak"), "ws://192.168.2.37:18100/ws/hub/v1");
     assert.equal(deriveCompanionHttpUrl("ws://192.168.2.37:18100/ws/hub/v1", "home_map"), "http://192.168.2.37:18100/home-map");
