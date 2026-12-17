@@ -1,0 +1,17 @@
+{
+  "x-spdx-license": "CC0-1.0",
+  "rfc4231_sha256": [
+    { "id": "RFC4231-TC1", "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "data_hex": "4869205468657265", "truncate_hex": 64, "expected_hex": "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" },
+    { "id": "RFC4231-TC2", "key_utf8": "Jefe", "data_utf8": "what do ya want for nothing?", "truncate_hex": 64, "expected_hex": "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" },
+    { "id": "RFC4231-TC3", "key_repeat": { "byte_hex": "aa", "count": 20 }, "data_repeat": { "byte_hex": "dd", "count": 50 }, "truncate_hex": 64, "expected_hex": "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe" },
+    { "id": "RFC4231-TC4", "key_hex": "0102030405060708090a0b0c0d0e0f10111213141516171819", "data_repeat": { "byte_hex": "cd", "count": 50 }, "truncate_hex": 64, "expected_hex": "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b" },
+    { "id": "RFC4231-TC5", "key_repeat": { "byte_hex": "0c", "count": 20 }, "data_utf8": "Test With Truncation", "truncate_hex": 32, "expected_hex": "a3b6167473100ee06e0c796c2955552b" },
+    { "id": "RFC4231-TC6", "key_repeat": { "byte_hex": "aa", "count": 131 }, "data_utf8": "Test Using Larger Than Block-Size Key - Hash Key First", "truncate_hex": 64, "expected_hex": "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54" },
+    { "id": "RFC4231-TC7", "key_repeat": { "byte_hex": "aa", "count": 131 }, "data_utf8": "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.", "truncate_hex": 64, "expected_hex": "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2" }
+  ],
+  "handshake_vectors": [
+    { "id": "HS-01-ctrl", "secret": "hub-secret-key-2026", "nonce": "nonce_0123456789abcdef", "device_id": "iphone_01", "lane": "ctrl", "proto_range": ">=1.0 <2.0", "expected_hex": "52b0fb62c32959e81177225ac7ca1bffae7832cd3bf7d36893009b5715c75cf6" },
+    { "id": "HS-02-bulk", "secret": "hub-secret-key-2026", "nonce": "nonce_0123456789abcdef", "device_id": "iphone_01", "lane": "bulk", "proto_range": ">=1.0 <2.0", "expected_hex": "3dec289de75ccc5205c37d5f2d13a443bd52a985c35591914d69e0f75e0f0f34" },
+    { "id": "HS-03-web-utf8", "secret": "密钥-token-abc", "nonce": "n_zzzzzzzzzzzzzzzz", "device_id": "web_home-2", "lane": "all", "proto_range": ">=1.0 <2.0", "expected_hex": "49301303d515e9c5e8a631cdeddc53e02f654e316290c7cfbafe12516f60e148" }
+  ]
+}

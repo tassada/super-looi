@@ -1,0 +1,462 @@
+// IT-FUNC-14: `deepanobot-hub` thin plugin real-TCP loopback WS, safety, BLE yield & UI guard tests.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import path from "node:path";
+import { describe, it } from "node:test";
+import type {
+  EffectScope,
+  PluginContext,
+  PluginNetworkCapability,
+  PluginSecretCapability,
+  PluginStorage,
+  PluginWebSocketConnection,
+} from "../../../runtime/plugins/contracts.js";
+import { deriveCompanionHttpUrl, isVoiceEstopText, normalizeHubWsUrl, type DeepanoHubState } from "../contracts.js";
+import { bytesToHex, computeWsHandshakeProof, hmacSha256Bytes } from "../runtime/hmac.js";
+import { DeepanoHubPlugin, readInitialState } from "../runtime/index.js";
+import { DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_TELEOP_KEEPALIVE_MS } from "../runtime/ws-client.js";
+
+const PLUGIN_ROOT = path.resolve(import.meta.dirname, "..");
+
+async function waitFor(fn: () => boolean | Promise<boolean>, timeoutMs = 3_000, stepMs = 15): Promise<void> {
+  const dl = Date.now() + timeoutMs;
+  while (Date.now() < dl) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+}
+
+function encodeServerTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, "utf8");
+  if (payload.length < 126) return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+  const hdr = Buffer.alloc(4);
+  hdr[0] = 0x81;
+  hdr[1] = 126;
+  hdr.writeUInt16BE(payload.length, 2);
+  return Buffer.concat([hdr, payload]);
+}
+
+function encodeServerCloseFrame(code: number): Buffer {
+  const hdr = Buffer.alloc(4);
+  hdr[0] = 0x88;
+  hdr[1] = 2;
+  hdr.writeUInt16BE(code, 2);
+  return hdr;
+}
+
+interface MiniWsConn {
+  readonly lane: string;
+  readonly socket: Socket;
+  send(obj: unknown): void;
+  close(code?: number): void;
+}
+
+/** Pure Node stdlib RFC-6455 loopback server (real TCP sockets, zero mock transport). */
+async function startLoopbackHubServer(
+  token: string,
+  epoch: string,
+  onFrame: (conn: MiniWsConn, msg: Record<string, unknown>) => void,
+) {
+  const conns = new Set<MiniWsConn>();
+  const hellos: Array<{ lane: string; msg: Record<string, unknown> }> = [];
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  server.on("upgrade", (req, socket: Socket) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    assert.equal(u.searchParams.has("token"), false, "URL must never include ?token=");
+    const lane = u.searchParams.get("lane") ?? "ctrl";
+    const key = String(req.headers["sec-websocket-key"] ?? "");
+    const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    const nonce = `nonce-${Math.random().toString(16).slice(2, 18)}`;
+    const conn: MiniWsConn = {
+      lane,
+      socket,
+      send: (obj) => {
+        if (!socket.destroyed) socket.write(encodeServerTextFrame(JSON.stringify(obj)));
+      },
+      close: (code = 1000) => {
+        if (!socket.destroyed) {
+          socket.write(encodeServerCloseFrame(code));
+          socket.end();
+        }
+      },
+    };
+    conns.add(conn);
+    conn.send({ v: "1.0", type: "challenge", proto_ver: 1, hub_id: "hub-t", epoch, nonce, auth_required: token.length > 0, schemes: token ? ["hmac-sha256-v1"] : [], deadline_ms: 3000 });
+
+    let buf = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0]! & 0x0f;
+        const masked = (buf[1]! & 0x80) !== 0;
+        let len = buf[1]! & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) break;
+          len = buf.readUInt16BE(2);
+          off = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) break;
+          len = Number(buf.readBigUInt64BE(2));
+          off = 10;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < off + maskLen + len) break;
+        const mask = masked ? buf.subarray(off, off + 4) : null;
+        const payload = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+        buf = buf.subarray(off + maskLen + len);
+        if (mask) for (let i = 0; i < payload.length; i += 1) payload[i] = payload[i]! ^ mask[i & 3]!;
+        if (opcode === 0x08) {
+          socket.end();
+          continue;
+        }
+        if (opcode !== 0x01) continue;
+        const msg = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+        if (msg.type === "hello") {
+          hellos.push({ lane, msg });
+          if (token) {
+            const proof = String((msg.auth as { proof?: string } | undefined)?.proof ?? "");
+            const expected = computeWsHandshakeProof(token, nonce, String(msg.device_id), lane, String(msg.proto_range));
+            if (proof !== expected) {
+              conn.close(4401);
+              continue;
+            }
+          }
+          const resume = msg.resume as { epoch?: string; last_seq?: number } | undefined;
+          const resumed = Boolean(resume && resume.epoch === epoch && typeof resume.last_seq === "number");
+          conn.send({
+            v: "1.0",
+            type: "welcome",
+            id: msg.id,
+            session_id: `s-${lane}`,
+            scoped_client_id: `hub:hub-t:mobile:${String(msg.device_id)}`,
+            epoch,
+            last_seq: 5,
+            protocol: "1.0.0",
+            resumed,
+            ...(resumed
+              ? {}
+              : {
+                  snapshot: {
+                    active_robot_id: "x5-1",
+                    robots: [{ id: "x5-1", name: "X5", connected: true, is_active: true, state: { active_mode: "NAV", battery_pct: 80, guard_state: "NORMAL" } }],
+                  },
+                }),
+          });
+          continue;
+        }
+        onFrame(conn, msg);
+      }
+    });
+    socket.on("close", () => conns.delete(conn));
+    socket.on("error", () => conns.delete(conn));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    port,
+    conns,
+    hellos,
+    async close() {
+      for (const c of [...conns]) c.socket.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}
+
+/** Real Node 24 WebSocket adapter implementing NSH 0.9.0 `PluginWebSocketConnection`. */
+function makeRealNodeNetwork(hangUrls: ReadonlySet<string> = new Set()): PluginNetworkCapability {
+  return {
+    connectWebSocket(url: string) {
+      if (hangUrls.has(url)) {
+        return new Promise<PluginWebSocketConnection>(() => {
+          // Simulates NSH 0.9.0 connect_async hanging without timeout
+        });
+      }
+      return new Promise<PluginWebSocketConnection>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        const queue: Array<string | null> = [];
+        let waiter: ((v: string | null) => void) | null = null;
+        let closeCode: number | null = null;
+        let closeReason: string | null = null;
+        let opened = false;
+        const push = (item: string | null) => {
+          if (waiter) {
+            const w = waiter;
+            waiter = null;
+            w(item);
+          } else {
+            queue.push(item);
+          }
+        };
+        ws.addEventListener("open", () => {
+          opened = true;
+          resolve({
+            get closeCode() { return closeCode; },
+            get closeReason() { return closeReason; },
+            async write(data) {
+              ws.send(typeof data === "string" ? data : new TextDecoder().decode(data));
+            },
+            read() {
+              if (queue.length > 0) return Promise.resolve(queue.shift()!);
+              return new Promise((r) => { waiter = r; });
+            },
+            async close(code, reason) {
+              if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                ws.close(code ?? 1000, reason ?? "");
+              }
+            },
+          });
+        });
+        ws.addEventListener("message", (ev) => push(String(ev.data)));
+        ws.addEventListener("close", (ev) => {
+          closeCode = ev.code;
+          closeReason = ev.reason || null;
+          if (!opened) reject(new Error(`closed ${ev.code}`));
+          push(null);
+        });
+        ws.addEventListener("error", () => {
+          if (!opened) reject(new Error("ws error"));
+        });
+      });
+    },
+  };
+}
+
+function createHarness(network: PluginNetworkCapability) {
+  const store = new Map<string, unknown>();
+  const secretsMap = new Map<string, string>();
+  const disposers: Array<() => void | Promise<void>> = [];
+  const scope: EffectScope = {
+    id: "test-scope",
+    active: true,
+    onDispose(fn) { disposers.push(fn); return () => {}; },
+    fork() { return scope; },
+    async dispose() { for (const d of disposers) await d(); },
+  };
+  const storage: PluginStorage = {
+    get: (k) => store.get(k) as never,
+    set: (k, v) => { store.set(k, v); },
+    delete: (k) => { store.delete(k); },
+    entries: () => Object.fromEntries(store.entries()),
+  };
+  const secrets: PluginSecretCapability = {
+    get: (k) => secretsMap.get(k),
+    set: (k, v) => { secretsMap.set(k, v); },
+    delete: (k) => { secretsMap.delete(k); },
+    keys: () => [...secretsMap.keys()],
+  };
+  let state: DeepanoHubState = readInitialState(storage);
+  let bleConnected = false;
+  let bodyListener: ((st: { connected: boolean }) => void) | null = null;
+  let fgListener: ((active: boolean) => void) | null = null;
+  let turnGuard: ((input: { channel: "voice" | "task"; text: string }) => unknown) | null = null;
+  let toolGuard: ((call: { channel: "voice" | "task"; toolName: string; approvalMode: string; arguments: Record<string, unknown> }) => unknown) | null = null;
+
+  const ctx = {
+    scope,
+    storage,
+    secrets,
+    network,
+    services: { whenAvailable: () => () => {} },
+    onAppForegroundChange: (fn: (a: boolean) => void) => { fgListener = fn; return () => {}; },
+    getState: () => state,
+    setState: (u: DeepanoHubState | ((p: DeepanoHubState) => DeepanoHubState)) => {
+      state = typeof u === "function" ? u(state) : u;
+    },
+    body: {
+      status: () => ({ connected: bleConnected }),
+      subscribeStatus: (fn: (st: { connected: boolean }) => void) => { bodyListener = fn; return () => {}; },
+    },
+    ai: {
+      useContextSlice: () => Object.assign(() => {}, { updateSummary: () => {} }),
+      interceptUserTurn: (fn: typeof turnGuard) => { turnGuard = fn; return () => {}; },
+      interceptToolCall: (fn: typeof toolGuard) => { toolGuard = fn; return () => {}; },
+    },
+    stage: {
+      usePresentation: () => () => {},
+      onHostExit: () => () => {},
+      setResumableSession: () => {},
+    },
+  } as unknown as PluginContext<DeepanoHubState>;
+
+  return {
+    ctx,
+    getState: () => state,
+    setBle: (v: boolean) => { bleConnected = v; bodyListener?.({ connected: v }); },
+    setForeground: (v: boolean) => fgListener?.(v),
+    runTurn: (text: string) => turnGuard?.({ channel: "voice", text }),
+    runTool: (toolName: string, args: Record<string, unknown>) =>
+      toolGuard?.({ channel: "voice", toolName, approvalMode: "local_auto", arguments: args }),
+  };
+}
+
+describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
+  it("matches GT-02 RFC 4231 HMAC golden vectors via pure TS runtime/hmac.ts", () => {
+    interface Vec {
+      id: string;
+      key_hex?: string;
+      key_utf8?: string;
+      key_repeat?: { byte_hex: string; count: number };
+      data_hex?: string;
+      data_utf8?: string;
+      data_repeat?: { byte_hex: string; count: number };
+      truncate_hex: number;
+      expected_hex: string;
+    }
+    const golden = JSON.parse(readFileSync(path.join(PLUGIN_ROOT, "contracts/golden/rfc4231_hmac.json"), "utf8")) as {
+      rfc4231_sha256: Vec[];
+      handshake_vectors: Array<{ id: string; secret: string; nonce: string; device_id: string; lane: string; proto_range: string; expected_hex: string }>;
+    };
+    const decode = (hex?: string, utf8?: string, rep?: { byte_hex: string; count: number }): Uint8Array => {
+      if (hex !== undefined) return new Uint8Array(Buffer.from(hex, "hex"));
+      if (utf8 !== undefined) return new TextEncoder().encode(utf8);
+      return new Uint8Array(rep!.count).fill(parseInt(rep!.byte_hex, 16));
+    };
+    for (const tc of golden.rfc4231_sha256) {
+      const k = decode(tc.key_hex, tc.key_utf8, tc.key_repeat);
+      const d = decode(tc.data_hex, tc.data_utf8, tc.data_repeat);
+      assert.equal(bytesToHex(hmacSha256Bytes(k, d)).slice(0, tc.truncate_hex), tc.expected_hex, tc.id);
+    }
+    for (const hv of golden.handshake_vectors) {
+      assert.equal(computeWsHandshakeProof(hv.secret, hv.nonce, hv.device_id, hv.lane, hv.proto_range), hv.expected_hex, hv.id);
+    }
+    assert.equal(DEFAULT_CONNECT_TIMEOUT_MS, 4_000);
+    assert.equal(DEFAULT_TELEOP_KEEPALIVE_MS, 83);
+    assert.equal(isVoiceEstopText("立刻急停"), true);
+    assert.equal(isVoiceEstopText("Emergency stop now"), true);
+    assert.equal(isVoiceEstopText("今天天气怎么样"), false);
+    assert.equal(normalizeHubWsUrl("192.168.2.37:18100?token=leak"), "ws://192.168.2.37:18100/ws/hub/v1");
+    assert.equal(deriveCompanionHttpUrl("ws://192.168.2.37:18100/ws/hub/v1", "home_map"), "http://192.168.2.37:18100/home-map");
+    assert.equal(deriveCompanionHttpUrl("ws://192.168.2.37:18100/ws/hub/v1", "cockpit"), "http://192.168.2.37:18100/cockpit");
+  });
+
+  it("verifies connect timeout failover, dual-lane bulk, 12Hz teleop, foreground resume, <20ms voice ESTOP and BLE yield", async () => {
+    const TOKEN = "plugin-test-token-123";
+    const received: Array<{ lane: string; msg: Record<string, unknown> }> = [];
+    const hub1 = await startLoopbackHubServer(TOKEN, "ep-1", (conn, msg) => {
+      received.push({ lane: conn.lane, msg });
+      if (msg.type === "rpc.req") {
+        const op = String(msg.op);
+        if (op === "robot.policy.get") conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { policy: { speed_gear: "agile" } } });
+        else if (op === "robot.persons.list") conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { persons: [{ id: "p1", name: "妈妈", anchor_count: 6 }] } });
+        else if (op === "slam.maps.list") conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { active_map_uid: "m1", maps: [{ map_uid: "m1", display_name: "一楼", is_active: true, size_bytes: 50_000_000 }], total_bytes: 50_000_000, quota_bytes: 800_000_000, max_maps: 4 } });
+        else if (op === "robot.map_snapshot") conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { crc: 777, image_data_uri: "data:image/png;base64,AA==", grid: { width: 10, height: 10, resolution_m: 0.05, origin_x_m: 0, origin_y_m: 0 } } });
+        else conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      }
+    });
+    const hub2 = await startLoopbackHubServer(TOKEN, "ep-2", (conn, msg) => {
+      if (msg.type === "rpc.req") conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: {} });
+    });
+
+    const hungUrl = "ws://127.0.0.1:1/ws/hub/v1?lane=ctrl";
+    const harness = createHarness(makeRealNodeNetwork(new Set([hungUrl])));
+    const plugin = new DeepanoHubPlugin(harness.ctx, { connectTimeoutMs: 120, teleopKeepaliveMs: 40, bulkIdleMs: 2_000, reconnectBaseMs: 50 });
+
+    try {
+      await plugin.start();
+      // Save host with hung primary and live fallback -> cycles after connectTimeoutMs
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h1",
+        label: "Home1",
+        primaryWsUrl: "ws://127.0.0.1:1/ws/hub/v1",
+        fallbackWsUrls: [`ws://127.0.0.1:${hub1.port}/ws/hub/v1`],
+        token: TOKEN,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      assert.equal(harness.getState().activeConnectedUrl, `ws://127.0.0.1:${hub1.port}/ws/hub/v1`);
+      await waitFor(() => harness.getState().speedGear === "agile" && harness.getState().maps.length === 1);
+
+      // Dual-lane bulk was opened for slam.maps.list & map_snapshot
+      await plugin.handleCommand({ type: "refresh_snapshot", force: true });
+      assert.equal(harness.getState().bulkConnected, true);
+      assert.equal(harness.getState().mapSnapshot?.crc, "777");
+      assert.ok(received.some((r) => r.lane === "bulk" && r.msg.op === "robot.map_snapshot"));
+
+      // Keepalive teleop timer emits repeated frames & release emits immediate zero
+      const beforeTeleop = received.filter((r) => r.msg.type === "stream" && r.msg.op === "robot.teleop").length;
+      await plugin.handleCommand({ type: "teleop_vector", speed: 127, turn: 0 });
+      await new Promise((r) => setTimeout(r, 150));
+      await plugin.handleCommand({ type: "teleop_release" });
+      await waitFor(() => {
+        const frames = received.filter((r) => r.msg.type === "stream" && r.msg.op === "robot.teleop");
+        const last = frames[frames.length - 1]?.msg.data as { u_lin?: number } | undefined;
+        return frames.length - beforeTeleop >= 3 && last?.u_lin === 0;
+      });
+
+      // Voice ESTOP reflex fires fire-and-forget in < 20 ms
+      const t0 = performance.now();
+      const bail = harness.runTurn("立刻急停") as { decision: string };
+      const elapsed = performance.now() - t0;
+      assert.equal(bail.decision, "handled");
+      assert.ok(elapsed < 20, `Voice ESTOP reflex took ${elapsed}ms (>= 20ms)`);
+      await waitFor(() => received.some((r) => r.msg.op === "robot.estop"));
+
+      // BLE yield: when BLE connected, control_looi_body returns undefined; when disconnected, emits robot.drive (bit4)
+      harness.setBle(true);
+      assert.equal(harness.runTool("control_looi_body", { speed: 60, turn: 0 }), undefined);
+      harness.setBle(false);
+      const routed = harness.runTool("control_looi_body", { speed: 60, turn: 0 }) as { decision: string; code: string };
+      assert.equal(routed.code, "ROUTED_TO_DEEPANO_HUB");
+      await waitFor(() => received.some((r) => r.msg.type === "stream" && r.msg.op === "robot.drive"));
+      await plugin.handleCommand({ type: "teleop_release" });
+
+      // Foreground -> background closes bulk & sends zero, wake reconnects with resume
+      harness.setForeground(false);
+      await waitFor(() => harness.getState().connectionState === "backgrounded" && harness.getState().bulkConnected === false);
+      const ctrlHellosBeforeWake = hub1.hellos.filter((h) => h.lane === "ctrl").length;
+      harness.setForeground(true);
+      await waitFor(() => harness.getState().connectionState === "connected" && hub1.hellos.filter((h) => h.lane === "ctrl").length > ctrlHellosBeforeWake);
+      const ctrlHellos = hub1.hellos.filter((h) => h.lane === "ctrl");
+      const wakeHello = ctrlHellos[ctrlHellos.length - 1]!.msg;
+      assert.deepEqual(wakeHello.resume, { epoch: "ep-1", last_seq: 5 });
+
+      // Multi-host switch resets epoch/lastSeq cleanly (no stale session leak)
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h2",
+        label: "Home2",
+        primaryWsUrl: `ws://127.0.0.1:${hub2.port}/ws/hub/v1`,
+        token: TOKEN,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected" && plugin.ws?.getEpoch() === "ep-2");
+      assert.equal(hub2.hellos[0]!.msg.resume, undefined, "Switching host must reset resume epoch");
+    } finally {
+      await plugin.stop();
+      await hub1.close();
+      await hub2.close();
+    }
+  });
+
+  it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {
+    const uiDir = path.join(PLUGIN_ROOT, "ui");
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u;
+    const colorRe = /(["'`])[^"'`]*(?:#(?:[0-9a-fA-F]{3,8})\b|\b(?:rgba?|hsla?)\s*\()[^"'`]*\1/;
+    for (const f of readdirSync(uiDir)) {
+      if (!/\.(ts|tsx)$/.test(f)) continue;
+      const src = readFileSync(path.join(uiDir, f), "utf8");
+      for (const line of src.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+        if (/^import\s+/.test(trimmed) && !/^import\s+type\s+/.test(trimmed) && /runtime\//.test(trimmed)) {
+          assert.fail(`ui/${f} has non-type runtime import: ${trimmed}`);
+        }
+        assert.equal(colorRe.test(line), false, `ui/${f} has hardcoded color: ${line}`);
+        assert.equal(emojiRe.test(line), false, `ui/${f} has emoji: ${line}`);
+        assert.equal(/openUrl\s*\(\s*["'`]http:\/\//.test(line), false, `ui/${f} calls openUrl("http://")`);
+      }
+    }
+  });
+});

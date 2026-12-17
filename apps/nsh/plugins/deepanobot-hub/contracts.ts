@@ -1,0 +1,207 @@
+// Shared pure types and helpers for the `deepanobot-hub` thin companion plugin.
+// Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
+
+export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
+export const DEEPANOBOT_HUB_VERSION = "0.1.0";
+
+export type HubConnectionState =
+  | "unpaired"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "backgrounded"
+  | "error";
+
+export type HubStageMode = "S1" | "S2" | "S3" | "S4" | "S5";
+export type HubSpeedGear = "gentle" | "standard" | "agile" | "high";
+export type HubQrTarget = "home_map" | "cockpit";
+
+export interface HubHostProfile {
+  readonly id: string;
+  readonly label: string;
+  readonly primaryWsUrl: string;
+  readonly fallbackWsUrls: readonly string[];
+}
+
+export interface HubRobotSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly connected: boolean;
+  readonly activeMode: string;
+  readonly guardState: string;
+  readonly batteryPct: number | null;
+  readonly estop: boolean;
+  readonly companionPermitted: boolean;
+  readonly isActive: boolean;
+}
+
+export interface HubPersonSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly anchorCount: number;
+}
+
+export interface HubMapSummary {
+  readonly mapUid: string;
+  readonly name: string;
+  readonly isActive: boolean;
+  readonly sizeBytes: number;
+}
+
+export interface HubNewAreaProposal {
+  readonly proposalId: string;
+  readonly unknownFreeAreaM2: number;
+  readonly continuousSec: number;
+}
+
+export interface HubMapSnapshotView {
+  readonly crc: string;
+  readonly dataUri: string | null;
+  readonly width: number;
+  readonly height: number;
+  readonly resolutionM: number;
+  readonly originXM: number;
+  readonly originYM: number;
+  readonly robotX: number | null;
+  readonly robotY: number | null;
+  readonly robotYaw: number | null;
+  readonly updatedAtMs: number;
+}
+
+export interface DeepanoHubState {
+  readonly deviceId: string;
+  readonly hosts: readonly HubHostProfile[];
+  readonly activeHostId: string | null;
+  readonly activeConnectedUrl: string | null;
+  readonly connectionState: HubConnectionState;
+  readonly bulkConnected: boolean;
+  readonly rttMs: number | null;
+  readonly lastError: string | null;
+  readonly bleYielded: boolean;
+  readonly visionAvailable: boolean;
+  readonly stageMode: HubStageMode;
+  readonly stageActive: boolean;
+  readonly robots: readonly HubRobotSummary[];
+  readonly activeRobotId: string | null;
+  readonly speedGear: HubSpeedGear;
+  readonly persons: readonly HubPersonSummary[];
+  readonly maps: readonly HubMapSummary[];
+  readonly activeMapUid: string;
+  readonly totalMapBytes: number;
+  readonly quotaMapBytes: number;
+  readonly maxMaps: number;
+  readonly expansionActive: boolean;
+  readonly pendingProposal: HubNewAreaProposal | null;
+  readonly mapSnapshot: HubMapSnapshotView | null;
+  readonly qrTarget: HubQrTarget;
+  readonly lastEstopMs: number | null;
+}
+
+export type DeepanoHubCommand =
+  | { readonly type: "set_stage_mode"; readonly mode: HubStageMode }
+  | { readonly type: "close_stage" }
+  | { readonly type: "set_qr_target"; readonly target: HubQrTarget }
+  | {
+      readonly type: "save_host";
+      readonly id?: string;
+      readonly label: string;
+      readonly primaryWsUrl: string;
+      readonly fallbackWsUrls?: readonly string[];
+      readonly token?: string;
+      readonly clearToken?: boolean;
+      readonly activate?: boolean;
+    }
+  | { readonly type: "select_host"; readonly hostId: string }
+  | { readonly type: "delete_host"; readonly hostId: string }
+  | { readonly type: "connect" }
+  | { readonly type: "disconnect" }
+  | { readonly type: "select_robot"; readonly robotId: string }
+  | { readonly type: "estop"; readonly reason?: string }
+  | { readonly type: "set_mode"; readonly mode: string; readonly strategy?: string }
+  | { readonly type: "set_speed"; readonly gear: HubSpeedGear }
+  | { readonly type: "follow_person"; readonly personId: string; readonly personName: string }
+  | { readonly type: "teleop_vector"; readonly speed: number; readonly turn: number }
+  | { readonly type: "teleop_release" }
+  | { readonly type: "refresh_snapshot"; readonly force?: boolean }
+  | { readonly type: "refresh_maps" }
+  | { readonly type: "switch_map"; readonly mapUid: string }
+  | { readonly type: "expansion_action"; readonly action: "confirm" | "dismiss" | "commit" | "abort"; readonly proposalId?: string }
+  | { readonly type: "nav_goto"; readonly x: number; readonly y: number }
+  | { readonly type: "nav_cancel" };
+
+const VOICE_ESTOP_RE =
+  /(?:急停|紧急停止|立刻停|马上停|快停下|停下来|别动|emergency\s+stop|stop\s+now|e-?stop)/i;
+
+export function isVoiceEstopText(text: string): boolean {
+  const clean = text.trim();
+  if (!clean || clean.length > 64) return false;
+  return VOICE_ESTOP_RE.test(clean);
+}
+
+/** Normalize a user-entered Hub host/URL into a clean `ws://host:port/ws/hub/v1` without query params. */
+export function normalizeHubWsUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let candidate = trimmed;
+  if (!/^wss?:\/\//i.test(candidate)) {
+    if (/^https?:\/\//i.test(candidate)) {
+      candidate = candidate.replace(/^http/i, "ws");
+    } else {
+      candidate = `ws://${candidate}`;
+    }
+  }
+  // Phase 1 NSH 0.9.0 rustls-tls-webpki-roots rejects self-signed wss:// on LAN; keep user scheme if valid.
+  const withoutHash = candidate.split("#")[0] ?? "";
+  const withoutQuery = withoutHash.split("?")[0] ?? "";
+  const match = /^(wss?):\/\/([^/]+)(\/.*)?$/i.exec(withoutQuery);
+  if (!match) return "";
+  const scheme = match[1]!.toLowerCase();
+  const authority = match[2]!.includes(":") ? match[2]! : `${match[2]!}:18100`;
+  const pathPart = match[3] && match[3] !== "/" ? match[3] : "/ws/hub/v1";
+  return `${scheme}://${authority}${pathPart}`;
+}
+
+export function withWsLane(baseWsUrl: string, lane: "ctrl" | "bulk"): string {
+  const clean = normalizeHubWsUrl(baseWsUrl);
+  if (!clean) return "";
+  return `${clean}?lane=${lane}`;
+}
+
+export function buildCandidateWsUrls(profile: HubHostProfile): string[] {
+  const raw = [profile.primaryWsUrl, ...profile.fallbackWsUrls];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const norm = normalizeHubWsUrl(item);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+/** Derive `http://host:port/home-map` or `/cockpit` without any token or query string. */
+export function deriveCompanionHttpUrl(wsUrl: string | null | undefined, target: HubQrTarget): string {
+  if (!wsUrl) return "";
+  const norm = normalizeHubWsUrl(wsUrl);
+  const match = /^(wss?):\/\/([^/]+)/i.exec(norm);
+  if (!match) return "";
+  const httpScheme = match[1] === "wss" ? "https" : "http";
+  const suffix = target === "cockpit" ? "/cockpit" : "/home-map";
+  return `${httpScheme}://${match[2]!}${suffix}`;
+}
+
+export function getActiveRobot(state: DeepanoHubState): HubRobotSummary | null {
+  if (state.activeRobotId) {
+    const hit = state.robots.find((r) => r.id === state.activeRobotId);
+    if (hit) return hit;
+  }
+  return state.robots.find((r) => r.isActive) ?? state.robots[0] ?? null;
+}
+
+export function getActiveFloorLabel(state: DeepanoHubState): string {
+  const hit = state.maps.find((m) => m.mapUid === state.activeMapUid || m.isActive);
+  return hit?.name || (state.activeMapUid ? state.activeMapUid.slice(0, 8) : "默认地图");
+}
