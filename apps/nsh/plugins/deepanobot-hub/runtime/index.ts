@@ -135,7 +135,6 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   public readonly ws: DeepanoHubWsClient | null;
   private contextSlice?: PluginContextSlice;
   private stageDispose?: Dispose;
-  private visionRelease?: Dispose;
 
   constructor(
     private readonly ctx: PluginContext<DeepanoHubState>,
@@ -184,10 +183,6 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     this.ctx.body?.subscribeStatus((st) => {
       const yielded = Boolean(st.connected);
       this.ctx.setState((prev) => ({ ...prev, bleYielded: yielded }));
-      if (yielded && this.visionRelease) {
-        void this.visionRelease();
-        this.visionRelease = undefined;
-      }
       this.syncContextSlice();
     }, this.ctx.scope);
 
@@ -265,7 +260,10 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     switch (cmd.type) {
       case "set_stage_mode": {
         this.applyStagePresentation(cmd.mode);
-        if (cmd.mode === "S4") void this.refreshSnapshot(false);
+        if (cmd.mode === "S4") {
+          void this.refreshSnapshot(false);
+          void this.refreshMaps();
+        }
         if (cmd.mode === "S5") void this.refreshMaps();
         if (cmd.mode === "S3") void this.hydrateRobotAux();
         return { ok: true, mode: cmd.mode };
@@ -391,6 +389,24 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "expansion_action": {
         if (!this.ws || !target) throw new Error("未连接机器人");
+        const inMapMode = String(robot?.activeMode ?? "").toUpperCase().includes("MAP");
+        if (cmd.action === "commit") {
+          // ICD §2.2: in MAP mode switch to NAV for atomic commit; only call bare expansion.commit when paused in IDLE.
+          if (!inMapMode) {
+            await this.ws.rpc("slam.expansion.commit", {}, { target });
+          }
+          const r = await this.ws.rpc("robot.map_mode", { mode: "NAV" }, { target });
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
+          return r;
+        }
+        if (cmd.action === "abort") {
+          if (!inMapMode) {
+            await this.ws.rpc("slam.expansion.abort", {}, { target });
+          }
+          const r = await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
+          return r;
+        }
         const op = `slam.expansion.${cmd.action}`;
         const params = cmd.proposalId ? { proposal_id: cmd.proposalId } : {};
         const r = await this.ws.rpc(op, params, { target });
@@ -399,12 +415,6 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           await this.ws.rpc("robot.map_mode", { mode: "MAP", strategy: "exhaustive" }, { target });
         } else if (cmd.action === "dismiss") {
           this.ctx.setState((prev) => ({ ...prev, pendingProposal: null }));
-        } else if (cmd.action === "commit") {
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
-          await this.ws.rpc("robot.map_mode", { mode: "NAV" }, { target });
-        } else if (cmd.action === "abort") {
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
-          await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
         }
         return r;
       }
@@ -561,7 +571,6 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       return { ...prev, speedGear, persons };
     });
     void this.ws.rpc("slam.subscribe", {}, { target }).catch(() => {});
-    void this.refreshMaps();
   }
 
   private async refreshMaps(): Promise<void> {
@@ -597,10 +606,11 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     const st = this.ctx.getState();
     const target = getActiveRobot(st)?.id;
     if (!this.ws?.isCtrlConnected() || !target) return { ok: false };
-    const sinceCrc = !force && st.mapSnapshot?.crc ? st.mapSnapshot.crc : undefined;
+    const rawCrc = !force && st.mapSnapshot?.crc ? st.mapSnapshot.crc.trim() : "";
+    const sinceCrc = /^\d+$/.test(rawCrc) ? Number.parseInt(rawCrc, 10) : undefined;
     const res = await this.ws.rpc<Record<string, unknown>>(
       "robot.map_snapshot",
-      { max_dim: 320, ...(sinceCrc ? { since_crc: sinceCrc } : {}) },
+      { max_dim: 320, ...(sinceCrc !== undefined && Number.isSafeInteger(sinceCrc) ? { since_crc: sinceCrc } : {}) },
       { lane: "bulk", target },
     );
     if (res.unchanged) return res;

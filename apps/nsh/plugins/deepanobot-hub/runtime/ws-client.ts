@@ -111,6 +111,7 @@ export class DeepanoHubWsClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
+  private missedPings = 0;
 
   private teleopTimer: ReturnType<typeof setInterval> | null = null;
   private teleopVec: { target?: string; uLin: number; uAng: number; op: "robot.teleop" | "robot.drive" } | null = null;
@@ -125,7 +126,7 @@ export class DeepanoHubWsClient {
     this.appPingMs = opts.appPingMs ?? DEFAULT_APP_PING_MS;
     this.bulkIdleMs = opts.bulkIdleMs ?? DEFAULT_BULK_IDLE_MS;
     this.rpcTimeoutMs = opts.rpcTimeoutMs ?? 5_000;
-    this.reconnectBaseMs = opts.reconnectBaseMs ?? 800;
+    this.reconnectBaseMs = opts.reconnectBaseMs ?? 300;
 
     opts.scope.onDispose(() => {
       void this.stop();
@@ -349,8 +350,10 @@ export class DeepanoHubWsClient {
       if (this.stopped || !this.foreground || gen !== this.generation) return;
       const baseUrl = this.candidateUrls[(this.candidateIdx + tried) % this.candidateUrls.length]!;
       const laneUrl = withWsLane(baseUrl, "ctrl");
+      let conn: PluginWebSocketConnection | null = null;
+      let promoted = false;
       try {
-        const conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs);
+        conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs);
         if (this.stopped || !this.foreground || gen !== this.generation) {
           void conn.close(1000, "stale").catch(() => {});
           return;
@@ -364,6 +367,7 @@ export class DeepanoHubWsClient {
         this.activeUrl = baseUrl;
         this.ctrlWs = conn;
         this.ctrlAuthed = true;
+        promoted = true;
         if (typeof welcome.epoch === "string") this.epoch = welcome.epoch;
         if (typeof welcome.last_seq === "number" && Number.isFinite(welcome.last_seq)) {
           this.lastSeq = welcome.last_seq;
@@ -374,6 +378,9 @@ export class DeepanoHubWsClient {
         void this.pumpReadLoop(conn, "ctrl", gen);
         return;
       } catch (err) {
+        if (conn && !promoted) {
+          void conn.close(1000, "handshake_failed").catch(() => {});
+        }
         lastErr = err instanceof Error ? err.message : String(err);
         if (lastErr.includes("4401") || lastErr.includes("4403")) {
           this.stopped = true;
@@ -385,8 +392,8 @@ export class DeepanoHubWsClient {
 
     if (this.stopped || !this.foreground || gen !== this.generation) return;
     this.candidateIdx = (this.candidateIdx + 1) % this.candidateUrls.length;
-    const base = Math.min(15_000, this.reconnectBaseMs * Math.pow(1.6, this.attempt));
-    const jitter = Math.round(base * (0.8 + Math.random() * 0.4));
+    const base = Math.min(10_000, this.reconnectBaseMs * Math.pow(1.6, this.attempt));
+    const jitter = Math.round(base * (0.75 + Math.random() * 0.5));
     this.attempt += 1;
     this.opts.onConnectionChange("reconnecting", { url: null, error: lastErr, rttMs: null });
     this.scheduleConnect(jitter);
@@ -596,6 +603,7 @@ export class DeepanoHubWsClient {
 
   private startCtrlTimers(gen: number): void {
     this.clearTimers();
+    this.missedPings = 0;
     this.stableTimer = setTimeout(() => {
       if (gen === this.generation && this.ctrlAuthed) this.attempt = 0;
       this.stableTimer = null;
@@ -605,12 +613,16 @@ export class DeepanoHubWsClient {
       const t0 = Date.now();
       this.rpc("sys.ping", {}, { lane: "ctrl", timeoutMs: 3_000 })
         .then(() => {
+          this.missedPings = 0;
           if (gen === this.generation && this.ctrlAuthed) {
             this.opts.onConnectionChange("connected", { url: this.activeUrl, rttMs: Date.now() - t0 });
           }
         })
         .catch(() => {
-          if (gen === this.generation) void this.closeCtrl(1000, "ping_timeout");
+          this.missedPings += 1;
+          if (gen === this.generation && this.missedPings >= 2) {
+            void this.closeCtrl(1000, "ping_timeout");
+          }
         });
     }, this.appPingMs);
   }

@@ -377,13 +377,20 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       });
       await waitFor(() => harness.getState().connectionState === "connected");
       assert.equal(harness.getState().activeConnectedUrl, `ws://127.0.0.1:${hub1.port}/ws/hub/v1`);
-      await waitFor(() => harness.getState().speedGear === "agile" && harness.getState().maps.length === 1);
+      await waitFor(() => harness.getState().speedGear === "agile");
+      // bulk MUST stay closed on startup until user opens map/floor view (on-demand bulk lane)
+      assert.equal(harness.getState().bulkConnected, false);
 
-      // Dual-lane bulk was opened for slam.maps.list & map_snapshot
+      // Opening S4/S5 triggers bulk lane for maps & snapshot, sending integer since_crc
+      await plugin.handleCommand({ type: "refresh_maps" });
+      await waitFor(() => harness.getState().maps.length === 1);
       await plugin.handleCommand({ type: "refresh_snapshot", force: true });
       assert.equal(harness.getState().bulkConnected, true);
       assert.equal(harness.getState().mapSnapshot?.crc, "777");
-      assert.ok(received.some((r) => r.lane === "bulk" && r.msg.op === "robot.map_snapshot"));
+      await plugin.handleCommand({ type: "refresh_snapshot", force: false });
+      const snapCalls = received.filter((r) => r.lane === "bulk" && r.msg.op === "robot.map_snapshot");
+      assert.ok(snapCalls.length >= 2);
+      assert.strictEqual((snapCalls[snapCalls.length - 1]!.msg.params as { since_crc?: unknown }).since_crc, 777);
 
       // Keepalive teleop timer emits repeated frames & release emits immediate zero
       const beforeTeleop = received.filter((r) => r.msg.type === "stream" && r.msg.op === "robot.teleop").length;
