@@ -96,6 +96,7 @@ export interface DeepanoHubState {
   readonly mapSnapshot: HubMapSnapshotView | null;
   readonly qrTarget: HubQrTarget;
   readonly lastEstopMs: number | null;
+  readonly preemptionNotice: string | null;
 }
 
 export type DeepanoHubCommand =

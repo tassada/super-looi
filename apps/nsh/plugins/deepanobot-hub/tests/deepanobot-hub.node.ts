@@ -461,6 +461,71 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     assert.equal(DEFAULT_COMMIT_RPC_TIMEOUT_MS, 55_000);
   });
 
+  it("IT-FUNC-15: stops 12Hz teleop keepalive in <=200ms without emitting zero frame on lease.preempted", async () => {
+    const TOKEN = "preempt-tok-01";
+    const received: Array<Record<string, unknown>> = [];
+    const hub = await startLoopbackHubServer(TOKEN, "ep-p", (_conn, msg) => {
+      received.push(msg);
+      if (msg.type === "rpc.req") {
+        _conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, ts_ms: Date.now(), data: {} });
+      }
+    });
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx, { teleopKeepaliveMs: 45 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "hp",
+        label: "PreemptHub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token: TOKEN,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      const myCid = plugin.ws?.getScopedClientId();
+      assert.ok(myCid && myCid.startsWith("hub:hub-t:mobile:"));
+
+      await plugin.handleCommand({ type: "teleop_vector", speed: 90, turn: 20 });
+      await waitFor(() => received.filter((m) => m.type === "stream" && m.op === "robot.teleop").length >= 2);
+      assert.equal(plugin.ws?.isTeleopActive(), true);
+
+      const t0 = performance.now();
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "lease.preempted",
+        epoch: "ep-p",
+        seq: 9,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          preempted_client_id: myCid,
+          new_holder_client_id: "hub:hub-t:web:other",
+        },
+      });
+      await waitFor(() => plugin.ws?.isTeleopActive() === false && harness.getState().preemptionNotice !== null, 200);
+      const stopLatencyMs = performance.now() - t0;
+      assert.ok(stopLatencyMs <= 200, `Expected <=200ms auto-stop, got ${stopLatencyMs.toFixed(1)}ms`);
+      assert.equal(harness.getState().preemptionNotice, "已由其他设备接管控制");
+
+      await new Promise((r) => setTimeout(r, 20));
+      const countAfterStop = received.filter((m) => m.type === "stream").length;
+      await new Promise((r) => setTimeout(r, 140));
+      const postFrames = received.filter((m) => m.type === "stream").length - countAfterStop;
+      assert.equal(postFrames, 0, "Preempted plugin must not send keepalive frames after auto-stop");
+      const zeroFrames = received.filter((m) => {
+        if (m.type !== "stream") return false;
+        const d = (m.data ?? {}) as { u_lin?: number; u_ang?: number };
+        return Number(d.u_lin ?? 1) === 0 && Number(d.u_ang ?? 1) === 0;
+      });
+      assert.equal(zeroFrames.length, 0, "Preempted plugin must not send zero-speed frame to winner");
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
   it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {
     const uiDir = path.join(PLUGIN_ROOT, "ui");
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u;

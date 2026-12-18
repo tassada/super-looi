@@ -19,7 +19,8 @@
         "op": { "enum": ["wiggle", "shy_nudge", "curious_peek", "turn_to_bearing", "stop"] },
         "intensity": { "type": "number", "minimum": 0, "maximum": 1 },
         "delta_yaw_rad": { "type": "number", "minimum": -6.2832, "maximum": 6.2832 },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       }
     },
     "robot.step_move": {
@@ -30,7 +31,8 @@
         "distance_m": { "type": "number", "minimum": 0, "maximum": 2 },
         "angle_rad": { "type": "number", "minimum": -3.1416, "maximum": 3.1416 },
         "speed_mps": { "type": "number", "minimum": 0, "maximum": 1 },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       }
     },
     "robot.map_mode": {
@@ -42,7 +44,8 @@
         "strategy": { "enum": ["exhaustive", "manual"] },
         "variant": { "type": "string" },
         "params": { "type": "object" },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       },
       "if": { "properties": { "mode": { "const": "MAP" } } },
       "then": { "required": ["strategy"] }
@@ -81,7 +84,8 @@
       "properties": {
         "confirm": { "const": true },
         "min_estop_epoch": { "type": "integer", "minimum": 0 },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       },
       "required": ["confirm"]
     },
@@ -90,7 +94,8 @@
       "required": ["map_uid"],
       "properties": {
         "map_uid": { "type": "string", "minLength": 1 },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       }
     },
     "slam.overlays.delete": {
@@ -116,7 +121,8 @@
         "y_m": { "type": "number" },
         "yaw_rad": { "type": "number", "minimum": -6.2832, "maximum": 6.2832 },
         "map_uid": { "type": "string" },
-        "force_takeover": { "type": "boolean" }
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
       }
     },
     "slam.expansion.confirm": {

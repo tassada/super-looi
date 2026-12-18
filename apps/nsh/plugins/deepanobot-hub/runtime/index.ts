@@ -119,6 +119,7 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     mapSnapshot: null,
     qrTarget,
     lastEstopMs: null,
+    preemptionNotice: null,
   };
 }
 
@@ -355,6 +356,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "set_mode": {
         if (!this.ws || !target) throw new Error("未连接机器人");
+        this.ctx.setState((prev) => (prev.preemptionNotice ? { ...prev, preemptionNotice: null } : prev));
         return this.ws.rpc("robot.map_mode", { mode: cmd.mode, ...(cmd.strategy ? { strategy: cmd.strategy } : {}) }, { target });
       }
       case "set_speed": {
@@ -370,6 +372,9 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       case "teleop_vector": {
         const uLin = Math.max(-1, Math.min(1, cmd.speed / 127));
         const uAng = Math.max(-1, Math.min(1, cmd.turn / 127));
+        if (Math.abs(uLin) >= 1e-4 || Math.abs(uAng) >= 1e-4) {
+          this.ctx.setState((prev) => (prev.preemptionNotice ? { ...prev, preemptionNotice: null } : prev));
+        }
         this.ws?.setTeleopVector(uLin, uAng, { target, op: "robot.teleop" });
         return { ok: true };
       }
@@ -537,6 +542,21 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         ...(typeof inner.active_map_uid === "string" && inner.active_map_uid ? { activeMapUid: inner.active_map_uid } : {}),
         ...(typeof inner.expansion_active === "boolean" ? { expansionActive: inner.expansion_active } : {}),
       }));
+      return;
+    }
+    if (topic === "lease.preempted") {
+      const myCid = this.ws?.getScopedClientId();
+      if (myCid && data.preempted_client_id === myCid) {
+        this.ws?.stopTeleop(false);
+        this.ctx.setState((prev) => ({ ...prev, preemptionNotice: "已由其他设备接管控制" }));
+      }
+      return;
+    }
+    if (topic === "lease.rejected" && data.op === "robot.teleop") {
+      this.ws?.stopTeleop(false);
+      const notice =
+        data.code === "BUSY_CRITICAL_TASK" ? "正在建图中，请先完成或确认中断" : "其他设备正在推摇杆中";
+      this.ctx.setState((prev) => ({ ...prev, preemptionNotice: notice }));
       return;
     }
     if (topic === "robot.mgmt_updated") {

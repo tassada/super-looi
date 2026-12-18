@@ -100,6 +100,15 @@ export function DeepanoStageCapsule(props: {
         </View>
       </If>
 
+      <If when={Boolean(st().preemptionNotice)}>
+        <View
+          testID="deepano-capsule-preempted"
+          class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-stage-amber-bg border border-stage-amber-border"
+        >
+          <Text class="text-warning text-xs font-medium">{st().preemptionNotice ?? ""}</Text>
+        </View>
+      </If>
+
       <Button
         testID="deepano-capsule-estop"
         onPress={() => {

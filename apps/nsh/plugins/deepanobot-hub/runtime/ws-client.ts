@@ -106,6 +106,7 @@ export class DeepanoHubWsClient {
   private bulkIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
   private epoch: string | null = null;
+  private scopedClientId: string | null = null;
   private lastSeq = 0;
   private seqCounter = 0;
   private streamSeq = 0;
@@ -138,6 +139,14 @@ export class DeepanoHubWsClient {
     return this.epoch;
   }
 
+  public getScopedClientId(): string | null {
+    return this.scopedClientId;
+  }
+
+  public isTeleopActive(): boolean {
+    return this.teleopTimer !== null;
+  }
+
   public getLastSeq(): number {
     return this.lastSeq;
   }
@@ -156,6 +165,7 @@ export class DeepanoHubWsClient {
     this.token = token.trim();
     if (resetSession) {
       this.epoch = null;
+      this.scopedClientId = null;
       this.lastSeq = 0;
       this.activeUrl = null;
     }
@@ -227,7 +237,7 @@ export class DeepanoHubWsClient {
   public setTeleopVector(
     uLin: number,
     uAng: number,
-    opts: { target?: string; op?: "robot.teleop" | "robot.drive" } = {},
+    opts: { target?: string; op?: "robot.teleop" | "robot.drive"; forceTakeover?: boolean } = {},
   ): void {
     const lin = Math.max(-1, Math.min(1, Number.isFinite(uLin) ? uLin : 0));
     const ang = Math.max(-1, Math.min(1, Number.isFinite(uAng) ? uAng : 0));
@@ -236,7 +246,7 @@ export class DeepanoHubWsClient {
       return;
     }
     this.teleopVec = { target: opts.target, uLin: lin, uAng: ang, op: opts.op ?? "robot.teleop" };
-    this.sendStreamFrame(this.teleopVec.op, lin, ang, this.teleopVec.target);
+    this.sendStreamFrame(this.teleopVec.op, lin, ang, this.teleopVec.target, 250, opts.forceTakeover);
     if (!this.teleopTimer) {
       this.teleopTimer = setInterval(() => {
         if (!this.teleopVec || !this.ctrlAuthed) {
@@ -266,6 +276,7 @@ export class DeepanoHubWsClient {
     uAng: number,
     target?: string,
     ttlMs = 250,
+    forceTakeover?: boolean,
   ): void {
     if (!this.ctrlWs || !this.ctrlAuthed) return;
     this.streamSeq = (this.streamSeq + 1) >>> 0;
@@ -277,7 +288,13 @@ export class DeepanoHubWsClient {
       mono_ms: Math.round(Date.now()),
       ttl_ms: ttlMs,
       ...(target ? { target } : {}),
-      data: { mode: "norm", u_lin: uLin, u_ang: uAng, u_lat: 0 },
+      data: {
+        mode: "norm",
+        u_lin: uLin,
+        u_ang: uAng,
+        u_lat: 0,
+        ...(typeof forceTakeover === "boolean" ? { force_takeover: forceTakeover } : {}),
+      },
     });
     void this.ctrlWs.write(frame).catch(() => {});
   }
@@ -373,6 +390,9 @@ export class DeepanoHubWsClient {
         this.ctrlWs = conn;
         this.ctrlAuthed = true;
         promoted = true;
+        if (typeof welcome.scoped_client_id === "string") {
+          this.scopedClientId = welcome.scoped_client_id;
+        }
         if (typeof welcome.epoch === "string") this.epoch = welcome.epoch;
         if (typeof welcome.last_seq === "number" && Number.isFinite(welcome.last_seq)) {
           this.lastSeq = welcome.last_seq;
