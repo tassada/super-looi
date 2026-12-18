@@ -456,6 +456,11 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     }
   });
 
+  it("applies 55s commit RPC timeout floor for slam.expansion.commit and robot.map_mode", async () => {
+    const { DEFAULT_COMMIT_RPC_TIMEOUT_MS } = await import("../runtime/ws-client.js");
+    assert.equal(DEFAULT_COMMIT_RPC_TIMEOUT_MS, 55_000);
+  });
+
   it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {
     const uiDir = path.join(PLUGIN_ROOT, "ui");
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u;

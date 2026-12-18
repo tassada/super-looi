@@ -17,6 +17,7 @@ export const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
 export const DEFAULT_TELEOP_KEEPALIVE_MS = 83; // ~12 Hz
 export const DEFAULT_APP_PING_MS = 8_000;
 export const DEFAULT_BULK_IDLE_MS = 8_000;
+export const DEFAULT_COMMIT_RPC_TIMEOUT_MS = 55_000;
 const MAX_DISPATCH_QUEUE = 128;
 
 interface PendingRpc {
@@ -296,7 +297,11 @@ export class DeepanoHubWsClient {
       throw new Error("Hub ctrl WS not connected");
     }
     const id = `r-${++this.seqCounter}`;
-    const timeoutMs = opts.timeoutMs ?? this.rpcTimeoutMs;
+    const defaultTimeoutMs =
+      op === "slam.expansion.commit" || op === "robot.map_mode"
+        ? Math.max(this.rpcTimeoutMs, DEFAULT_COMMIT_RPC_TIMEOUT_MS)
+        : this.rpcTimeoutMs;
+    const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
     const frame = JSON.stringify({
       v: "1.0",
       type: "rpc.req",
