@@ -1,20 +1,42 @@
 import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-/** NSH 0.4's dev host only supports simulators. Device runs use its iOS package. */
 export async function runIosDevice({ binary, app, entry, device, env, config, probe }) {
   const identity = config.IOS_SIGN_IDENTITY ?? process.env.IOS_SIGN_IDENTITY;
   const profile = config.IOS_PROVISIONING_PROFILE ?? process.env.IOS_PROVISIONING_PROFILE;
   if (!identity || !profile) throw new Error("Set IOS_SIGN_IDENTITY and IOS_PROVISIONING_PROFILE in .env for iPhone device builds");
+  const nshManifest = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
+  const bundleId = config.IOS_BUNDLE_ID ?? process.env.IOS_BUNDLE_ID ?? nshManifest.id ?? "com.superlooi.app";
+  const deviceEnv = process.env.IOS_RELEASE_LTO === "1"
+    ? env
+    : {
+        ...env,
+        CARGO_PROFILE_RUNNER_LTO: env.CARGO_PROFILE_RUNNER_LTO ?? "off",
+        CARGO_PROFILE_RUNNER_CODEGEN_UNITS: env.CARGO_PROFILE_RUNNER_CODEGEN_UNITS ?? "16",
+        CARGO_PROFILE_RUNNER_INCREMENTAL: env.CARGO_PROFILE_RUNNER_INCREMENTAL ?? "true",
+      };
   const invoke = (command, args) => {
-    const result = spawnSync(command, args, { cwd: app, env, stdio: "inherit" });
+    const result = spawnSync(command, args, { cwd: app, env: deviceEnv, stdio: "inherit" });
     if (result.status !== 0) throw new Error(`iPhone device command failed: ${command}`);
   };
   const out = resolve(app, ".nsh/ios-device");
   invoke(binary, ["package", entry ?? app, "--target", "ios", "--out", out,
     "--sign", identity, "--profile", resolve(profile)]);
-  invoke("xcrun", ["devicectl", "device", "install", "app", "--device", device, resolve(out, "Super LOOI.app")]);
-  const args = ["devicectl", "device", "process", "launch", "--device", device, "--terminate-existing", "--console", "com.superlooi.app"];
+  const appBundleName = `${nshManifest.name || "Super XiaoDi"}.app`;
+  invoke("xcrun", ["devicectl", "device", "install", "app", "--device", device, resolve(out, appBundleName)]);
+  const attachConsole = Boolean(probe) || process.env.IOS_ATTACH_CONSOLE === "1";
+  const args = [
+    "devicectl",
+    "device",
+    "process",
+    "launch",
+    "--device",
+    device,
+    "--terminate-existing",
+    ...(attachConsole ? ["--console"] : []),
+    bundleId,
+  ];
   if (!probe) { invoke("xcrun", args); return; }
   await new Promise((resolve, reject) => {
     const child = spawn("xcrun", args, { cwd: app, env, stdio: ["ignore", "pipe", "pipe"] });
