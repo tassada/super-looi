@@ -24,14 +24,7 @@ pub(super) fn resolve_ios_capture_policy(
         };
     }
     match (mode, wake_doa_enabled) {
-        (AecMode::Auto, true) => IosCapturePolicy {
-            stereo_session: true,
-            session_mode: "AVAudioSessionModeDefault",
-            enable_vpio: false,
-            fallback_to_software_on_vpio_fail: false,
-            use_software_aec: true,
-        },
-        (AecMode::Auto, false) => IosCapturePolicy {
+        (AecMode::Auto, _) => IosCapturePolicy {
             stereo_session: false,
             session_mode: "AVAudioSessionModeVoiceChat",
             enable_vpio: true,

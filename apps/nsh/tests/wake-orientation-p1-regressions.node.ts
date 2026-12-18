@@ -153,7 +153,7 @@ test("P1-5 TS: VoiceRuntime starts session before async onWakeDetected and isola
     };
 
     const runtime = new VoiceRuntime({
-      vault: createTestVault({ voice: JSON.stringify({ apiKey: "k" }) }),
+      vault: createTestVault({ voice: JSON.stringify({ apiKey: "k", wakeAutoTurnEnabled: true }) }),
       audio,
       onState: () => {},
       onWakeDetected: async (ev) => {

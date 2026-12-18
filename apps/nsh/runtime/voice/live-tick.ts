@@ -291,6 +291,11 @@ export function startAwaitingTimer(this: SessionRuntime): void {
         this.resumeWaiting();
         return;
       }
+      if (this.options.protocol.providerId === "moss") {
+        this.silenceSince = Date.now();
+        this.resumeWaiting();
+        return;
+      }
       this.options.onSessionComplete();
     }
   }, AWAITING_REPLY_TIMEOUT_MS);
