@@ -81,6 +81,7 @@ class AndroidPluginTest(unittest.TestCase):
             dev_tree = tree(dev_second)
             self.assertEqual(tree(dev_first), dev_tree)
             self.assertIn("screenOrientation(0x0101001e)=0", dev_tree)
+            self.assertIn('"android.intent.action.TTS_SERVICE"', dev_tree)
             extracted = next(line for line in dev_tree.splitlines() if "extractNativeLibs" in line)
             self.assertRegex(extracted, r"(?:true|0xffffffff)(?:\s|$)")
             self.assertNotIn("SuperLooiApplication", dev_tree)
@@ -107,15 +108,18 @@ class AndroidPluginTest(unittest.TestCase):
                 archive.writestr("lib/arm64-v8a/libonnxruntime.so", b"ort", compress_type=zipfile.ZIP_DEFLATED)
 
             rel_patched = root / "release-patched.apk"
+            rel_patched_second = root / "release-patched-second.apk"
             merge(rel_orig, rel_patched, "landscape")
+            merge(rel_patched, rel_patched_second, "landscape")
             rel_orig_tree = tree(rel_orig)
             rel_patched_tree = tree(rel_patched)
-
-            def without_orientation(text: str) -> str:
-                return "\n".join(line for line in text.splitlines() if "screenOrientation" not in line)
-
-            self.assertEqual(without_orientation(rel_orig_tree), without_orientation(rel_patched_tree))
+            self.assertEqual(rel_patched_tree, tree(rel_patched_second))
             self.assertIn("screenOrientation(0x0101001e)=0", rel_patched_tree)
+            self.assertIn('"android.intent.action.TTS_SERVICE"', rel_patched_tree)
+            self.assertEqual(
+                [line for line in rel_orig_tree.splitlines() if "extractNativeLibs" in line],
+                [line for line in rel_patched_tree.splitlines() if "extractNativeLibs" in line],
+            )
             self.assertNotIn("SuperLooiApplication", rel_patched_tree)
 
             with zipfile.ZipFile(rel_orig) as src, zipfile.ZipFile(rel_patched) as result:
