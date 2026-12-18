@@ -14,7 +14,15 @@ import type {
   PluginStorage,
   PluginWebSocketConnection,
 } from "../../../runtime/plugins/contracts.js";
-import { deriveCompanionHttpUrl, isVoiceEstopText, normalizeHubWsUrl, type DeepanoHubState } from "../contracts.js";
+import {
+  computeSnapshotFitSize,
+  deriveCompanionHttpUrl,
+  isVoiceEstopText,
+  normalizeHubWsUrl,
+  snapshotTapToWorld,
+  type DeepanoHubState,
+} from "../contracts.js";
+import { computeMirroredFaceMicroTurn, type PersonTrackerFrameLike } from "../runtime/face-tracking.js";
 import { bytesToHex, computeWsHandshakeProof, hmacSha256Bytes } from "../runtime/hmac.js";
 import { DeepanoHubPlugin, readInitialState } from "../runtime/index.js";
 import { DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_TELEOP_KEEPALIVE_MS } from "../runtime/ws-client.js";
@@ -263,17 +271,44 @@ function createHarness(network: PluginNetworkCapability) {
   let fgListener: ((active: boolean) => void) | null = null;
   let turnGuard: ((input: { channel: "voice" | "task"; text: string }) => unknown) | null = null;
   let toolGuard: ((call: { channel: "voice" | "task"; toolName: string; approvalMode: string; arguments: Record<string, unknown> }) => unknown) | null = null;
+  let trackerListener: ((frame: PersonTrackerFrameLike) => void) | null = null;
+  let lastGaze: { x: number; y: number } | null = null;
+  let taskToolsBuilder: (() => readonly { name: string; execute: (id: string, params: Record<string, unknown>) => Promise<{ details: unknown }> }[]) | null = null;
 
   const ctx = {
     scope,
     storage,
     secrets,
     network,
-    services: { whenAvailable: () => () => {} },
+    services: {
+      whenAvailable: (id: string, cb: (svc: unknown, depScope: EffectScope) => void) => {
+        if (id === "vision.person-tracker") {
+          cb(
+            {
+              acquireTracking: async (_opts: unknown, fn: (frame: PersonTrackerFrameLike) => void) => {
+                trackerListener = fn;
+                return { release: () => { trackerListener = null; } };
+              },
+            },
+            scope,
+          );
+        }
+        return () => {};
+      },
+    },
     onAppForegroundChange: (fn: (a: boolean) => void) => { fgListener = fn; return () => {}; },
     getState: () => state,
     setState: (u: DeepanoHubState | ((p: DeepanoHubState) => DeepanoHubState)) => {
       state = typeof u === "function" ? u(state) : u;
+    },
+    face: {
+      registerExpression: () => "plugin:deepanobot-hub:idle" as const,
+      acquireLease: () => ({
+        setExpression: () => {},
+        setGaze: (g: { x: number; y: number } | null) => { lastGaze = g; },
+        triggerBlink: () => {},
+        release: () => { lastGaze = null; },
+      }),
     },
     body: {
       status: () => ({ connected: bleConnected }),
@@ -281,6 +316,10 @@ function createHarness(network: PluginNetworkCapability) {
     },
     ai: {
       useContextSlice: () => Object.assign(() => {}, { updateSummary: () => {} }),
+      useContribution: (c: { taskTools?: typeof taskToolsBuilder }) => {
+        if (c.taskTools) taskToolsBuilder = c.taskTools;
+        return () => {};
+      },
       interceptUserTurn: (fn: typeof turnGuard) => { turnGuard = fn; return () => {}; },
       interceptToolCall: (fn: typeof toolGuard) => { toolGuard = fn; return () => {}; },
     },
@@ -299,6 +338,9 @@ function createHarness(network: PluginNetworkCapability) {
     runTurn: (text: string) => turnGuard?.({ channel: "voice", text }),
     runTool: (toolName: string, args: Record<string, unknown>) =>
       toolGuard?.({ channel: "voice", toolName, approvalMode: "local_auto", arguments: args }),
+    emitFaceFrame: (frame: PersonTrackerFrameLike) => trackerListener?.(frame),
+    getLastGaze: () => lastGaze,
+    getTaskTools: () => taskToolsBuilder?.() ?? [],
   };
 }
 
@@ -508,6 +550,7 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       const stopLatencyMs = performance.now() - t0;
       assert.ok(stopLatencyMs <= 200, `Expected <=200ms auto-stop, got ${stopLatencyMs.toFixed(1)}ms`);
       assert.equal(harness.getState().preemptionNotice, "已由其他设备接管控制");
+      assert.equal(harness.getState().preemptResetSeq, 1);
 
       await new Promise((r) => setTimeout(r, 20));
       const countAfterStop = received.filter((m) => m.type === "stream").length;
@@ -520,6 +563,110 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
         return Number(d.u_lin ?? 1) === 0 && Number(d.u_ang ?? 1) === 0;
       });
       assert.equal(zeroFrames.length, 0, "Preempted plugin must not send zero-speed frame to winner");
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
+  it("ALG-01 & BL-008: verifies mirrored front-cam micro-turn (<8deg eyes-only, >=400ms cooldown, +offsetX->+u_ang CCW), snapshotTapToWorld, and deferred taskTools", async () => {
+    const small = computeMirroredFaceMicroTurn({ offsetX: 0.2, offsetY: -0.25, nowMs: 1_000, lastDriveAtMs: 0 });
+    assert.equal(small.shouldDrive, false);
+    assert.equal(small.uAng, 0);
+    assert.ok(Math.abs(small.deltaYawDeg) < 8);
+    assert.equal(small.gazeX, 0.15);
+    assert.equal(small.gazeY, 0.15);
+
+    const leftTurn = computeMirroredFaceMicroTurn({ offsetX: 0.5, offsetY: 0, nowMs: 1_000, lastDriveAtMs: 0 });
+    assert.equal(leftTurn.shouldDrive, true);
+    assert.ok(leftTurn.uAng > 0, "Mirrored +offsetX (person on robot left) must produce +u_ang (CCW left turn)");
+
+    const rightTurn = computeMirroredFaceMicroTurn({ offsetX: -0.5, offsetY: 0, nowMs: 1_500, lastDriveAtMs: 1_000 });
+    assert.equal(rightTurn.shouldDrive, true);
+    assert.ok(rightTurn.uAng < 0, "Mirrored -offsetX (person on robot right) must produce -u_ang (CW right turn)");
+
+    const cooled = computeMirroredFaceMicroTurn({ offsetX: 0.5, offsetY: 0, nowMs: 1_350, lastDriveAtMs: 1_000 });
+    assert.equal(cooled.shouldDrive, false);
+    assert.equal(cooled.uAng, 0);
+
+    const fit = computeSnapshotFitSize(200, 100, 260, 220);
+    assert.deepEqual(fit, { width: 260, height: 130 });
+    const worldPt = snapshotTapToWorld(
+      { width: 200, height: 100, resolutionM: 0.05, originXM: -5, originYM: -2.5, originYawRad: 0 },
+      130,
+      65,
+      260,
+      130,
+    );
+    assert.deepEqual(worldPt, { x: 0, y: 0 });
+    const topRightPt = snapshotTapToWorld(
+      { width: 200, height: 100, resolutionM: 0.05, originXM: -5, originYM: -2.5, originYawRad: 0 },
+      260,
+      0,
+      260,
+      130,
+    );
+    assert.deepEqual(topRightPt, { x: 5, y: 2.5 });
+    assert.equal(
+      snapshotTapToWorld(
+        { width: 200, height: 100, resolutionM: 0.05, originXM: 0, originYM: 0, originYawRad: 0 },
+        -5,
+        10,
+        260,
+        130,
+      ),
+      null,
+    );
+
+    const TOKEN = "face-tok-02";
+    const received: Array<Record<string, unknown>> = [];
+    const hub = await startLoopbackHubServer(TOKEN, "ep-f", (conn, msg) => {
+      received.push(msg);
+      if (msg.type === "rpc.req") {
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, ts_ms: Date.now(), data: { routed_op: msg.op, params: msg.params } });
+      }
+    });
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx);
+    try {
+      await plugin.start();
+      assert.equal(harness.getState().visionAvailable, true);
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "hf",
+        label: "FaceHub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token: TOKEN,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+
+      harness.emitFaceFrame({ capturedAtMs: 2_000, primaryTarget: { offsetX: 0.15, offsetY: 0 } });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(received.filter((m) => m.type === "stream" && m.op === "robot.drive").length, 0);
+      assert.ok((harness.getLastGaze()?.x ?? 0) > 0);
+
+      harness.emitFaceFrame({ capturedAtMs: 2_500, primaryTarget: { offsetX: 0.6, offsetY: 0 } });
+      await waitFor(() => received.filter((m) => m.type === "stream" && m.op === "robot.drive").length === 1);
+      const driveFrame = received.find((m) => m.type === "stream" && m.op === "robot.drive")!;
+      assert.ok(Number((driveFrame.data as { u_ang: number }).u_ang) > 0);
+      assert.equal(plugin.ws?.isTeleopActive(), false);
+
+      harness.emitFaceFrame({ capturedAtMs: 2_700, primaryTarget: { offsetX: 0.6, offsetY: 0 } });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(received.filter((m) => m.type === "stream" && m.op === "robot.drive").length, 1);
+
+      harness.setBle(true);
+      harness.emitFaceFrame({ capturedAtMs: 3_500, primaryTarget: { offsetX: 0.6, offsetY: 0 } });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(received.filter((m) => m.type === "stream" && m.op === "robot.drive").length, 1);
+      assert.equal(harness.getLastGaze(), null);
+      harness.setBle(false);
+
+      const tools = harness.getTaskTools();
+      assert.equal(tools.length, 4);
+      const gotoTool = tools.find((t) => t.name === "deepanobot_goto")!;
+      const res = await gotoTool.execute("tc-1", { place: "客厅" });
+      assert.deepEqual(res.details, { routed_op: "robot.places.goto", params: { name: "客厅" } });
     } finally {
       await plugin.stop();
       await hub.close();

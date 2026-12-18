@@ -2,7 +2,7 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.0";
+export const DEEPANOBOT_HUB_VERSION = "0.1.2";
 
 export type HubConnectionState =
   | "unpaired"
@@ -63,6 +63,7 @@ export interface HubMapSnapshotView {
   readonly resolutionM: number;
   readonly originXM: number;
   readonly originYM: number;
+  readonly originYawRad: number;
   readonly robotX: number | null;
   readonly robotY: number | null;
   readonly robotYaw: number | null;
@@ -97,6 +98,7 @@ export interface DeepanoHubState {
   readonly qrTarget: HubQrTarget;
   readonly lastEstopMs: number | null;
   readonly preemptionNotice: string | null;
+  readonly preemptResetSeq: number;
 }
 
 export type DeepanoHubCommand =
@@ -206,4 +208,65 @@ export function getActiveRobot(state: DeepanoHubState): HubRobotSummary | null {
 export function getActiveFloorLabel(state: DeepanoHubState): string {
   const hit = state.maps.find((m) => m.mapUid === state.activeMapUid || m.isActive);
   return hit?.name || (state.activeMapUid ? state.activeMapUid.slice(0, 8) : "默认地图");
+}
+
+export function computeSnapshotFitSize(
+  gridWidth: number,
+  gridHeight: number,
+  maxWidth: number,
+  maxHeight: number,
+): { readonly width: number; readonly height: number } {
+  if (
+    !Number.isFinite(gridWidth) ||
+    !Number.isFinite(gridHeight) ||
+    gridWidth <= 0 ||
+    gridHeight <= 0 ||
+    maxWidth <= 0 ||
+    maxHeight <= 0
+  ) {
+    return { width: maxWidth, height: maxHeight };
+  }
+  const scale = Math.min(maxWidth / gridWidth, maxHeight / gridHeight);
+  return {
+    width: Math.max(1, Math.round(gridWidth * scale)),
+    height: Math.max(1, Math.round(gridHeight * scale)),
+  };
+}
+
+export function snapshotTapToWorld(
+  snap: Pick<HubMapSnapshotView, "width" | "height" | "resolutionM" | "originXM" | "originYM" | "originYawRad">,
+  localX: number,
+  localY: number,
+  displayWidth: number,
+  displayHeight: number,
+): { readonly x: number; readonly y: number } | null {
+  if (
+    !Number.isFinite(localX) ||
+    !Number.isFinite(localY) ||
+    !Number.isFinite(displayWidth) ||
+    !Number.isFinite(displayHeight) ||
+    displayWidth <= 0 ||
+    displayHeight <= 0 ||
+    snap.width <= 0 ||
+    snap.height <= 0 ||
+    snap.resolutionM <= 0
+  ) {
+    return null;
+  }
+  if (localX < 0 || localX > displayWidth || localY < 0 || localY > displayHeight) {
+    return null;
+  }
+  const u = Math.max(0, Math.min(1, localX / displayWidth));
+  const v = Math.max(0, Math.min(1, localY / displayHeight));
+  const lx = u * snap.width * snap.resolutionM;
+  const ly = (1 - v) * snap.height * snap.resolutionM;
+  const yaw = Number.isFinite(snap.originYawRad) ? snap.originYawRad : 0;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const wx = snap.originXM + lx * c - ly * s;
+  const wy = snap.originYM + lx * s + ly * c;
+  return {
+    x: Number(wx.toFixed(3)),
+    y: Number(wy.toFixed(3)),
+  };
 }

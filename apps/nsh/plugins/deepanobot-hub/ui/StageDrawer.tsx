@@ -95,6 +95,7 @@ export function DeepanoStageDrawer(props: {
             <SteplessWheel
               size={132}
               disabled={!online()}
+              resetToken={st().preemptResetSeq}
               accessibilityLabel="小嘀摇杆"
               testID="deepano-teleop-wheel"
               onVectorChange={(speed, turn) =>

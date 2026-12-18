@@ -24,6 +24,8 @@ import {
   type HubStageMode,
 } from "../contracts.js";
 import { deepanobotHubManifest } from "../manifest.js";
+import { buildDeepanoHubTaskTools } from "./ai-tools.js";
+import { attachMirroredFaceTracker, type PersonTrackerServiceLike } from "./face-tracking.js";
 import { DeepanoHubWsClient } from "./ws-client.js";
 
 const KEY_DEVICE_ID = "device_id";
@@ -120,6 +122,7 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     qrTarget,
     lastEstopMs: null,
     preemptionNotice: null,
+    preemptResetSeq: 0,
   };
 }
 
@@ -189,8 +192,15 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
 
     this.ctx.services.whenAvailable(
       "vision.person-tracker",
-      (_svc, depScope) => {
+      (svc, depScope) => {
         this.ctx.setState((prev) => ({ ...prev, visionAvailable: true }));
+        attachMirroredFaceTracker({
+          service: svc as PersonTrackerServiceLike,
+          face: this.ctx.face,
+          depScope,
+          getState: () => this.ctx.getState(),
+          ws: this.ws,
+        });
         depScope.onDispose(() => {
           this.ctx.setState((prev) => ({ ...prev, visionAvailable: false }));
         });
@@ -210,6 +220,16 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
 
     if (this.ctx.ai) {
       this.contextSlice = this.ctx.ai.useContextSlice({ summary: this.buildContextSummary(), priority: 60 }, this.ctx.scope);
+      this.ctx.ai.useContribution?.(
+        {
+          taskTools: () =>
+            buildDeepanoHubTaskTools({
+              getState: () => this.ctx.getState(),
+              ws: this.ws,
+            }),
+        },
+        this.ctx.scope,
+      );
 
       // Fire-and-forget voice ESTOP reflex (< 20 ms, zero LLM round-trip)
       this.ctx.ai.interceptUserTurn((input) => {
@@ -548,7 +568,11 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       const myCid = this.ws?.getScopedClientId();
       if (myCid && data.preempted_client_id === myCid) {
         this.ws?.stopTeleop(false);
-        this.ctx.setState((prev) => ({ ...prev, preemptionNotice: "已由其他设备接管控制" }));
+        this.ctx.setState((prev) => ({
+          ...prev,
+          preemptionNotice: "已由其他设备接管控制",
+          preemptResetSeq: prev.preemptResetSeq + 1,
+        }));
       }
       return;
     }
@@ -556,7 +580,11 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       this.ws?.stopTeleop(false);
       const notice =
         data.code === "BUSY_CRITICAL_TASK" ? "正在建图中，请先完成或确认中断" : "其他设备正在推摇杆中";
-      this.ctx.setState((prev) => ({ ...prev, preemptionNotice: notice }));
+      this.ctx.setState((prev) => ({
+        ...prev,
+        preemptionNotice: notice,
+        preemptResetSeq: prev.preemptResetSeq + 1,
+      }));
       return;
     }
     if (topic === "robot.mgmt_updated") {
@@ -646,6 +674,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         resolutionM: Number(grid.resolution_m ?? 0.05) || 0.05,
         originXM: Number(grid.origin_x_m ?? 0),
         originYM: Number(grid.origin_y_m ?? 0),
+        originYawRad: Number(grid.origin_yaw_rad ?? 0) || 0,
         robotX: typeof rp.x === "number" ? rp.x : null,
         robotY: typeof rp.y === "number" ? rp.y : null,
         robotYaw: typeof rp.yaw === "number" ? rp.yaw : null,

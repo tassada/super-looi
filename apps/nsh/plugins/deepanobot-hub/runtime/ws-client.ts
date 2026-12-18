@@ -270,6 +270,18 @@ export class DeepanoHubWsClient {
     }
   }
 
+  public sendDrivePulse(
+    uLin: number,
+    uAng: number,
+    opts: { target?: string; ttlMs?: number } = {},
+  ): boolean {
+    if (!this.ctrlWs || !this.ctrlAuthed) return false;
+    const lin = Math.max(-1, Math.min(1, Number.isFinite(uLin) ? uLin : 0));
+    const ang = Math.max(-1, Math.min(1, Number.isFinite(uAng) ? uAng : 0));
+    this.sendStreamFrame("robot.drive", lin, ang, opts.target, opts.ttlMs ?? 220);
+    return true;
+  }
+
   private sendStreamFrame(
     op: "robot.teleop" | "robot.drive",
     uLin: number,

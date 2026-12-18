@@ -1,9 +1,11 @@
-import { Image, Text, View } from "nsh";
+import { Image, Text, View, type GestureResponderEvent } from "nsh";
 import { Button } from "nsh/base";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
+  computeSnapshotFitSize,
   getActiveFloorLabel,
   getActiveRobot,
+  snapshotTapToWorld,
   type DeepanoHubCommand,
   type DeepanoHubState,
 } from "../contracts";
@@ -43,12 +45,20 @@ export function DeepanoStageCanvas(props: {
 }) {
   const st = () => props.ctx.state();
   const snap = () => st().mapSnapshot;
+  const fitSize = () => {
+    const s = snap();
+    return s ? computeSnapshotFitSize(s.width, s.height, 260, 220) : { width: 260, height: 220 };
+  };
+  let grantPageX = 0;
+  let grantPageY = 0;
+  let grantLocalX = 0;
+  let grantLocalY = 0;
 
   return (
     <View class="flex-1 min-w-0 min-h-0 rounded-2xl bg-stage-panel border border-stage-pill-border overflow-hidden p-2 gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-stage-fg text-xs font-semibold">
-          {`${getActiveFloorLabel(st())} · 320px 缩略图`}
+          {`${getActiveFloorLabel(st())} · 轻点指点去哪`}
         </Text>
         <View class="flex-row items-center gap-1.5">
           <Button
@@ -84,12 +94,37 @@ export function DeepanoStageCanvas(props: {
             </Text>
           }
         >
-          <Image
-            testID="deepano-canvas-map-img"
-            src={snap()!.dataUri!}
-            class="w-full h-full"
-            style={{ width: 260, height: 220 }}
-          />
+          <View
+            testID="deepano-canvas-map-tap"
+            style={{ width: fitSize().width, height: fitSize().height }}
+            onStartShouldSetResponder={() => Boolean(snap()?.dataUri)}
+            onResponderGrant={(ev: GestureResponderEvent) => {
+              grantPageX = ev.pageX;
+              grantPageY = ev.pageY;
+              grantLocalX = ev.locationX;
+              grantLocalY = ev.locationY;
+              return true;
+            }}
+            onResponderRelease={(ev: GestureResponderEvent) => {
+              const s = snap();
+              if (!s) return;
+              const dx = ev.pageX - grantPageX;
+              const dy = ev.pageY - grantPageY;
+              if (Math.hypot(dx, dy) > 8) return;
+              const fit = fitSize();
+              const pt = snapshotTapToWorld(s, grantLocalX + dx, grantLocalY + dy, fit.width, fit.height);
+              if (!pt) return;
+              void props.ctx.sendCommand({ type: "nav_goto", x: pt.x, y: pt.y });
+              props.ctx.notify(`已发起指点导航 (${pt.x.toFixed(2)}, ${pt.y.toFixed(2)}) m`);
+            }}
+          >
+            <Image
+              testID="deepano-canvas-map-img"
+              src={snap()!.dataUri!}
+              class="w-full h-full"
+              style={{ width: fitSize().width, height: fitSize().height }}
+            />
+          </View>
         </If>
       </View>
     </View>

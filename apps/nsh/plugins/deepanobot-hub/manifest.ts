@@ -24,6 +24,8 @@ export const deepanobotHubManifest: PluginManifest = {
     "storage.secrets",
     "stage.ui",
     "body.motion",
+    "face.control",
+    "ai.tools",
     "ai.context",
     "ai.intercept",
   ],
