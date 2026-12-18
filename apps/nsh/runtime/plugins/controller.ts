@@ -264,8 +264,12 @@ export class PluginController {
       try {
         let activeDigest = digest;
         if (bundledUpdates.has(id)) {
-          const downloaded = await this.distribution.download(id);
-          activeDigest = downloaded.digest;
+          try {
+            const downloaded = await this.distribution.download(id);
+            activeDigest = downloaded.digest;
+          } catch (downloadError) {
+            this.distribution.failed(id, downloadError);
+          }
         }
         const prepared = await this.distribution.prepare(id, activeDigest);
         await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {

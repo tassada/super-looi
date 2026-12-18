@@ -1837,12 +1837,12 @@ export function createAppStore() {
         voice.setWakeEnabled(voiceState().wakeEnabled, { autoStandby: false });
       }
       if (wakeAutoTurnTouched) {
-        voice.setWakeAutoTurnEnabled(voiceState().wakeAutoTurnEnabled !== false);
+        voice.setWakeAutoTurnEnabled(voiceState().wakeAutoTurnEnabled === true);
       }
       if (wakeAckModeTouched) {
         voice.setWakeAckMode(voiceState().wakeAckMode ?? "voice");
       }
-      opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled !== false);
+      opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled === true);
       syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
       unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {

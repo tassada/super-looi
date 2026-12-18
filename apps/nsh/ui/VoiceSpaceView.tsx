@@ -161,7 +161,7 @@ export function VoiceSpaceView(props: {
                     showDivider={false}
                     testID="wake-auto-turn-toggle"
                     label={t("voiceWakeAutoTurn")}
-                    checked={state().wakeAutoTurnEnabled !== false}
+                    checked={state().wakeAutoTurnEnabled === true}
                     onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
                   />
                 </View>

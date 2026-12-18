@@ -191,7 +191,7 @@ export interface PluginSecretCapability {
 export interface PluginNetworkCapability {
   connectWebSocket(
     url: string,
-    options?: { readonly headers?: Record<string, string> },
+    options?: { readonly headers?: Record<string, string>; readonly tlsPinnedSha256?: string; readonly tlsTofu?: boolean },
     scope?: EffectScope,
   ): Promise<PluginWebSocketConnection>;
 }

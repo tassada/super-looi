@@ -49,7 +49,7 @@ import { createPluginTelemetryCapability } from "./telemetry.js";
 
 export type PluginWebSocketConnector = (
   url: string,
-  options?: { headers?: Record<string, string> },
+  options?: { headers?: Record<string, string>; tlsPinnedSha256?: string; tlsTofu?: boolean },
 ) => Promise<PluginWebSocketConnection>;
 
 export interface PluginHostHardwareDrivers {
@@ -526,6 +526,9 @@ export class PluginHost {
           },
           get closeReason() {
             return raw.closeReason ?? null;
+          },
+          get tlsPeerSha256() {
+            return raw.tlsPeerSha256 ?? null;
           },
           dispose: () => {
             detachDispose();

@@ -265,6 +265,32 @@ class AndroidPluginTest(unittest.TestCase):
         self.assertEqual(prov.get(f"{ANDROID_NS}authorities"), "${applicationId}.update-apk")
         self.assertEqual(prov.get(f"{ANDROID_NS}grantUriPermissions"), "true")
 
+    def test_tts_action_outside_queries_does_not_skip_queries_injection(self):
+        sdk = Path(os.environ.get("NSH_REAL_ANDROID_SDK", Path.home() / "Library/Android/sdk"))
+        tools = latest_build_tools(sdk)
+        jar = sdk / "platforms/android-35/android.jar"
+        self.assertTrue(jar.exists(), "Android plugin verification requires SDK 35")
+        with tempfile.TemporaryDirectory(prefix="looi-tts-scope-") as directory:
+            root = Path(directory)
+            res_dir = root / "res"
+            (res_dir / "values").mkdir(parents=True)
+            (res_dir / "values/strings.xml").write_text('<resources><string name="label">L</string></resources>')
+            manifest = root / "AndroidManifest.xml"
+            manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.superlooi.app">
+              <application android:label="@string/label">
+                <activity android:name="com.longbridge.nsh.AppActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+                <service android:name="com.example.FakeTts" android:exported="false"><intent-filter><action android:name="android.intent.action.TTS_SERVICE"/></intent-filter></service>
+              </application></manifest>''')
+            compiled = root / "resources.zip"
+            subprocess.run([str(tools / "aapt2"), "compile", "--dir", str(res_dir), "-o", str(compiled)], check=True, capture_output=True)
+            orig = root / "orig.apk"
+            subprocess.run([str(tools / "aapt2"), "link", "-o", str(orig), "-I", str(jar), "--manifest", str(manifest), str(compiled)], check=True, capture_output=True)
+            patched = root / "patched.apk"
+            merge(orig, patched, "landscape")
+            xml = subprocess.check_output([str(tools / "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", str(patched)], text=True)
+            self.assertIn("E: queries", xml)
+            self.assertGreaterEqual(xml.count('"android.intent.action.TTS_SERVICE"'), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

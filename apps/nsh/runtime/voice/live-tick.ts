@@ -291,8 +291,7 @@ export function startAwaitingTimer(this: SessionRuntime): void {
         this.resumeWaiting();
         return;
       }
-      if (this.options.protocol.providerId === "moss") {
-        this.silenceSince = Date.now();
+      if (this.options.protocol.providerId === "moss" && Date.now() - this.silenceSince < MAX_TASK_KEEP_ALIVE_MS) {
         this.resumeWaiting();
         return;
       }

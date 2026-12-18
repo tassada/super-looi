@@ -264,7 +264,7 @@ export function SettingsSpaceView(props: {
           showDivider={false}
           testID="settings-wake-auto-turn-toggle"
           label={t("voiceWakeAutoTurn")}
-          checked={props.store.voiceState().wakeAutoTurnEnabled !== false}
+          checked={props.store.voiceState().wakeAutoTurnEnabled === true}
           disabled={!props.store.ready()}
           onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
         />

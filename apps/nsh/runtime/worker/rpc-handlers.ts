@@ -245,6 +245,10 @@ export async function dispatchWorkerRpc(
       return voice.configuration();
     case "voice.refreshWakeAck":
       await voice.refreshWakeAck();
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.configuration();
     case "voice.setCascadedConfig":
       await voice.setCascadedConfig(params.patch);

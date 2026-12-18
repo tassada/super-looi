@@ -5,6 +5,12 @@
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use rquickjs::{Ctx, Function, prelude::Async};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
+};
+use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,11 +18,17 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{Notify, mpsc, watch};
-use tokio_tungstenite::tungstenite::{
-    Message as WsMessage,
-    client::IntoClientRequest,
-    http::{HeaderName, HeaderValue},
+use tokio::{
+    net::TcpStream,
+    sync::{Notify, mpsc, watch},
+};
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        Message as WsMessage,
+        client::IntoClientRequest,
+        http::{HeaderName, HeaderValue, Request, Response},
+    },
 };
 
 struct HttpResponseState {
@@ -45,6 +57,33 @@ pub(crate) struct WsInboundQueue {
     capacity: usize,
 }
 
+fn is_control_inbound_frame(value: &Value) -> bool {
+    let Some(kind) = value.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if kind == "close" || kind == "error" {
+        return true;
+    }
+    if kind != "text" {
+        return false;
+    }
+    let Some(data) = value.get("data").and_then(Value::as_str) else {
+        return false;
+    };
+    data.contains("\"type\":\"rpc.res\"")
+        || data.contains("\"type\": \"rpc.res\"")
+        || data.contains("\"topic\":\"lease.preempted\"")
+        || data.contains("\"topic\": \"lease.preempted\"")
+        || data.contains("\"topic\":\"lease.rejected\"")
+        || data.contains("\"topic\": \"lease.rejected\"")
+        || data.contains("\"type\":\"sys.pong\"")
+        || data.contains("\"type\": \"sys.pong\"")
+        || data.contains("\"type\":\"welcome\"")
+        || data.contains("\"type\": \"welcome\"")
+        || data.contains("\"type\":\"hello\"")
+        || data.contains("\"type\": \"hello\"")
+}
+
 impl WsInboundQueue {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
@@ -64,7 +103,12 @@ impl WsInboundQueue {
             return false;
         }
         if st.frames.len() >= self.capacity {
-            st.frames.pop_front();
+            let evict_idx = st
+                .frames
+                .iter()
+                .position(|frame| !is_control_inbound_frame(frame))
+                .unwrap_or(0);
+            st.frames.remove(evict_idx);
             st.dropped_data_frames += 1;
         }
         st.frames.push_back(value);
@@ -73,9 +117,14 @@ impl WsInboundQueue {
         true
     }
 
-    pub(crate) fn push_terminal(&self, value: Value) {
+    pub(crate) fn push_terminal(&self, mut value: Value) {
         let mut st = self.state.lock().unwrap();
         if !st.closed {
+            if st.dropped_data_frames > 0
+                && let Some(obj) = value.as_object_mut()
+            {
+                obj.insert("droppedDataFrames".into(), json!(st.dropped_data_frames));
+            }
             st.frames.push_back(value);
             st.closed = true;
         }
@@ -93,6 +142,8 @@ impl WsInboundQueue {
     pub(crate) async fn pop(&self) -> Option<Value> {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut st = self.state.lock().unwrap();
                 if let Some(next) = st.frames.pop_front() {
@@ -107,7 +158,7 @@ impl WsInboundQueue {
     }
 
     #[cfg(test)]
-    fn dropped_count(&self) -> u64 {
+    pub(crate) fn dropped_count(&self) -> u64 {
         self.state.lock().unwrap().dropped_data_frames
     }
 }
@@ -136,17 +187,120 @@ pub(crate) fn verify_tofu_sha256_pin(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    if let Some(expected_raw) = pinned_sha256_hex {
-        if !expected_raw.trim().is_empty() {
-            let expected = normalize_sha256_pin(expected_raw)?;
-            if actual != expected {
-                return Err(format!(
-                    "ERR_TLS_PIN_MISMATCH: expected {expected}, got {actual}"
-                ));
-            }
+    if let Some(expected_raw) = pinned_sha256_hex
+        && !expected_raw.trim().is_empty()
+    {
+        let expected = normalize_sha256_pin(expected_raw)?;
+        if actual != expected {
+            return Err(format!(
+                "ERR_TLS_PIN_MISMATCH: expected {expected}, got {actual}"
+            ));
         }
     }
     Ok(actual)
+}
+
+#[derive(Debug)]
+struct TofuPinCertVerifier {
+    pinned_sha256: Option<String>,
+    observed_sha256: Arc<Mutex<Option<String>>>,
+    supported: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for TofuPinCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let actual = verify_tofu_sha256_pin(end_entity.as_ref(), self.pinned_sha256.as_deref())
+            .map_err(TlsError::General)?;
+        *self.observed_sha256.lock().unwrap() = Some(actual);
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+pub(crate) async fn connect_ws_stream(
+    req: Request<()>,
+    tls_pinned_sha256: Option<&str>,
+    tls_tofu: bool,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        Response<Option<Vec<u8>>>,
+        Option<String>,
+    ),
+    String,
+> {
+    let normalized_pin = match tls_pinned_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(normalize_sha256_pin(raw)?),
+        None => None,
+    };
+    let is_wss = req
+        .uri()
+        .scheme_str()
+        .map(|s| s.eq_ignore_ascii_case("wss"))
+        .unwrap_or(false);
+    if !is_wss && normalized_pin.is_some() {
+        return Err("ERR_TLS_PIN_REQUIRES_WSS: tlsPinnedSha256 requires wss:// URL".into());
+    }
+    if is_wss && (normalized_pin.is_some() || tls_tofu) {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let observed = Arc::new(Mutex::new(None));
+        let verifier = TofuPinCertVerifier {
+            pinned_sha256: normalized_pin,
+            observed_sha256: observed.clone(),
+            supported: provider.signature_verification_algorithms,
+        };
+        let tls_cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("ws.tls.config: {e}"))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        let (stream, resp) = tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            None,
+            true,
+            Some(Connector::Rustls(Arc::new(tls_cfg))),
+        )
+        .await
+        .map_err(|e| format!("ws.connect: {e}"))?;
+        let peer_sha256 = observed.lock().unwrap().clone();
+        if peer_sha256.is_none() {
+            return Err("ERR_TLS_EMPTY_CERT: missing verified peer certificate".into());
+        }
+        return Ok((stream, resp, peer_sha256));
+    }
+    let (stream, resp) = tokio_tungstenite::connect_async_with_config(req, None, true)
+        .await
+        .map_err(|e| format!("ws.connect: {e}"))?;
+    Ok((stream, resp, None))
 }
 
 struct WsSlot {
@@ -443,16 +597,10 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                                 }
                             }
 
-                            if let Some(pin) = v["tlsPinnedSha256"].as_str() {
-                                if !pin.trim().is_empty() {
-                                    let _ = normalize_sha256_pin(pin)?;
-                                }
-                            }
-
-                            let (stream, resp) =
-                                tokio_tungstenite::connect_async_with_config(req, None, true)
-                                    .await
-                                    .map_err(|e| format!("ws.connect: {e}"))?;
+                            let pin_opt = v["tlsPinnedSha256"].as_str();
+                            let tls_tofu = v["tlsTofu"].as_bool().unwrap_or(false);
+                            let (stream, resp, tls_peer_sha256) =
+                                connect_ws_stream(req, pin_opt, tls_tofu).await?;
                             let protocol = resp
                                 .headers()
                                 .get("sec-websocket-protocol")
@@ -562,7 +710,11 @@ fn install_websocket(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String
                                 },
                             );
 
-                            Ok(json!({ "id": id, "protocol": protocol }))
+                            Ok(json!({
+                                "id": id,
+                                "protocol": protocol,
+                                "tlsPeerSha256": tls_peer_sha256,
+                            }))
                         }
                         .await;
                         json_result(outcome)
@@ -726,9 +878,9 @@ mod tests {
         });
 
         let url = format!("ws://{addr}/ws/hub/v1?lane=ctrl");
-        let (client_ws, _) = tokio_tungstenite::connect_async_with_config(url, None, true)
-            .await
-            .unwrap();
+        let req = url.into_client_request().unwrap();
+        let (client_ws, _, peer_pin) = connect_ws_stream(req, None, false).await.unwrap();
+        assert!(peer_pin.is_none());
         let (mut ws_sink, mut ws_stream) = client_ws.split();
         let (out_tx, mut out_rx) = mpsc::channel::<WsMessage>(32);
         let inbound = Arc::new(WsInboundQueue::new(16));
@@ -765,5 +917,167 @@ mod tests {
             .unwrap();
         assert!(got.contains("robot.estop"));
         assert!(inbound.dropped_count() > 0);
+    }
+
+    #[tokio::test]
+    async fn inbound_queue_preserves_control_frames_and_wakes_on_close() {
+        let q = Arc::new(WsInboundQueue::new(3));
+        q.push_data(
+            json!({ "type": "text", "data": "{\"type\":\"evt\",\"topic\":\"slam.grid\"}" }),
+        );
+        q.push_data(json!({ "type": "text", "data": "{\"type\":\"rpc.res\",\"id\":\"r1\"}" }));
+        q.push_data(
+            json!({ "type": "text", "data": "{\"type\":\"evt\",\"topic\":\"robot.state\"}" }),
+        );
+        q.push_data(
+            json!({ "type": "text", "data": "{\"type\":\"evt\",\"topic\":\"lease.preempted\"}" }),
+        );
+        assert_eq!(q.dropped_count(), 1);
+        let first = q.pop().await.unwrap();
+        let second = q.pop().await.unwrap();
+        let third = q.pop().await.unwrap();
+        assert!(first["data"].as_str().unwrap().contains("rpc.res"));
+        assert!(second["data"].as_str().unwrap().contains("robot.state"));
+        assert!(third["data"].as_str().unwrap().contains("lease.preempted"));
+
+        let q2 = Arc::new(WsInboundQueue::new(4));
+        for _ in 0..100 {
+            let qa = Arc::new(WsInboundQueue::new(4));
+            let qb = qa.clone();
+            let waiter = tokio::spawn(async move { qa.pop().await });
+            tokio::task::yield_now().await;
+            qb.push_terminal(json!({ "type": "close", "code": 1000 }));
+            let res = tokio::time::timeout(Duration::from_millis(200), waiter)
+                .await
+                .expect("pop must not lose terminal wakeup")
+                .unwrap();
+            assert_eq!(res.unwrap()["type"], "close");
+        }
+        q2.close_empty();
+        assert!(q2.pop().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn ws_connect_tofu_pin_verifies_match_mismatch_and_first_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cert_path = tmp.path().join("cert.der");
+        let key_path = tmp.path().join("key.der");
+        let status = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=127.0.0.1",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-keyout",
+                key_path.to_str().unwrap(),
+                "-out",
+                cert_path.to_str().unwrap(),
+                "-outform",
+                "DER",
+            ])
+            .output()
+            .expect("openssl required for TLS TOFU test");
+        assert!(
+            status.status.success(),
+            "openssl req failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let key_der_out = std::process::Command::new("openssl")
+            .args([
+                "pkcs8",
+                "-topk8",
+                "-nocrypt",
+                "-in",
+                key_path.to_str().unwrap(),
+                "-outform",
+                "DER",
+            ])
+            .output()
+            .expect("openssl pkcs8 failed");
+        assert!(key_der_out.status.success());
+
+        let cert_bytes = std::fs::read(&cert_path).unwrap();
+        let expected_sha256: String = Sha256::digest(&cert_bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let wrong_sha256 = "0".repeat(64);
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert_bytes)],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
+                    key_der_out.stdout,
+                )),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                if let Ok((tcp, _)) = listener.accept().await {
+                    let acc = acceptor.clone();
+                    tokio::spawn(async move {
+                        if let Ok(tls) = acc.accept(tcp).await {
+                            let _ = tokio_tungstenite::accept_async(tls).await;
+                        }
+                    });
+                }
+            }
+        });
+
+        let wss_url = format!("wss://{addr}/ws/hub/v1?lane=ctrl");
+        let (_, _, tofu_pin) =
+            connect_ws_stream(wss_url.clone().into_client_request().unwrap(), None, true)
+                .await
+                .expect("TOFU first connect should succeed on self-signed cert");
+        assert_eq!(tofu_pin.as_deref(), Some(expected_sha256.as_str()));
+
+        let (_, _, match_pin) = connect_ws_stream(
+            wss_url.clone().into_client_request().unwrap(),
+            Some(&expected_sha256),
+            false,
+        )
+        .await
+        .expect("matching SHA-256 pin should succeed");
+        assert_eq!(match_pin.as_deref(), Some(expected_sha256.as_str()));
+
+        let mismatch_err = connect_ws_stream(
+            wss_url.into_client_request().unwrap(),
+            Some(&wrong_sha256),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            mismatch_err.contains("ERR_TLS_PIN_MISMATCH"),
+            "unexpected mismatch error: {mismatch_err}"
+        );
+
+        let ws_pin_err = connect_ws_stream(
+            format!("ws://{addr}/ws/hub/v1")
+                .into_client_request()
+                .unwrap(),
+            Some(&expected_sha256),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(ws_pin_err.contains("ERR_TLS_PIN_REQUIRES_WSS"));
     }
 }

@@ -182,15 +182,23 @@ def patch(data, orientation="landscape"):
     has_tts_query = False
     queries_chunk_index = None
     application_chunk_index = None
+    queries_depth = 0
     for index, chunk in enumerate(chunks):
-        if u16(chunk, 0) != 0x102:
+        ctype = u16(chunk, 0)
+        if ctype == 0x103:
+            if strings[u32(chunk, 20)] == "queries" and queries_depth > 0:
+                queries_depth -= 1
+            continue
+        if ctype != 0x102:
             continue
         el_name = strings[u32(chunk, 20)]
-        if el_name == "queries" and queries_chunk_index is None:
-            queries_chunk_index = index
+        if el_name == "queries":
+            queries_depth += 1
+            if queries_chunk_index is None:
+                queries_chunk_index = index
         elif el_name == "application" and application_chunk_index is None:
             application_chunk_index = index
-        elif el_name == "action":
+        elif el_name == "action" and queries_depth > 0:
             _, _, attrs = element_attrs(chunk)
             for attr in attrs:
                 if u32(attr, 0) == indices[ANDROID] and u32(attr, 4) == indices["name"] and attr[15] == 0x03 and u32(attr, 16) == indices[TTS_SERVICE_ACTION]:

@@ -371,20 +371,26 @@ async function workerFetch(
 
 export async function connectWorkerWebSocket(
   url: string,
-  options?: { headers?: Record<string, string>; protocols?: string[] },
+  options?: { headers?: Record<string, string>; protocols?: string[]; tlsPinnedSha256?: string; tlsTofu?: boolean },
 ): Promise<PluginWebSocketConnection> {
   const raw = await __looi_ws_connect(
     JSON.stringify({
       url,
       headers: options?.headers,
       protocols: options?.protocols,
+      tlsPinnedSha256: options?.tlsPinnedSha256,
+      tlsTofu: options?.tlsTofu,
     }),
   );
-  const opened = JSON.parse(raw) as { value?: { id: string; protocol: string }; error?: string };
+  const opened = JSON.parse(raw) as {
+    value?: { id: string; protocol: string; tlsPeerSha256?: string | null };
+    error?: string;
+  };
   if (opened.error || !opened.value) {
     throw new Error(opened.error ?? "WebSocket connect failed");
   }
   const id = opened.value.id;
+  const tlsPeerSha256 = opened.value.tlsPeerSha256 ?? null;
   let closed = false;
   let closeCode: number | null = null;
   let closeReason: string | null = null;
@@ -395,6 +401,9 @@ export async function connectWorkerWebSocket(
     },
     get closeReason() {
       return closeReason;
+    },
+    get tlsPeerSha256() {
+      return tlsPeerSha256;
     },
     async write(data: string | Uint8Array): Promise<void> {
       if (closed) throw new Error("WebSocket is closed");
