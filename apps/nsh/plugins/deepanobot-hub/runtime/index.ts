@@ -220,6 +220,13 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
 
     if (this.ctx.ai) {
       this.contextSlice = this.ctx.ai.useContextSlice({ summary: this.buildContextSummary(), priority: 60 }, this.ctx.scope);
+      this.ctx.ai.usePersonaOverlay?.(
+        {
+          mode: "append_rules",
+          instructions: "当用户称呼你“小嘀”或“Super XiaoDi”时，你就是家中的小嘀具身机器人伴侣，已通过 DeepanoBot Hub 连接家庭移动底盘与空间地图。",
+        },
+        this.ctx.scope,
+      );
       this.ctx.ai.useContribution?.(
         {
           taskTools: () =>

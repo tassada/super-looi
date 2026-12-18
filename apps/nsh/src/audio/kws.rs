@@ -1,5 +1,36 @@
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+const KEYWORDS: &str = "\
+x iǎo d ī x iǎo d ī @小嘀小嘀 :1.6 #0.25\n\
+x iǎo d í x iǎo d í @小嘀小嘀 :1.5 #0.28\n\
+x iǎo d ī n ǐ h ǎo @小嘀你好 :1.6 #0.25\n\
+n ǐ h ǎo x iǎo d ī @你好小嘀 :1.6 #0.25\n\
+x iǎo d ī t óng x ué @小嘀同学 :1.6 #0.25\n\
+x iǎo d ī z ài m a @小嘀在吗 :1.5 #0.28\n\
+h ēi x iǎo d ī @Hey_小嘀 :1.4 #0.32\n\
+h āi x iǎo d ī @Hi_小嘀 :1.4 #0.32\n";
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn install_exact(
+    base: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    let path = base.join(name);
+    if std::fs::read(&path).ok().as_deref() == Some(bytes) {
+        return Ok(path);
+    }
+    let temporary = base.join(format!("{name}.tmp"));
+    std::fs::write(&temporary, bytes).map_err(|_| "Cannot install local wake model")?;
+    std::fs::rename(&temporary, &path).map_err(|_| "Cannot install local wake model")?;
+    Ok(path)
+}
+
 #[cfg(any(target_os = "ios", target_os = "android"))]
 mod mobile {
+    use super::{KEYWORDS, install_exact};
     use std::{
         ffi::{CStr, CString, c_char, c_void},
         fs,
@@ -11,7 +42,6 @@ mod mobile {
     const ENCODER: &str = "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx";
     const DECODER: &str = "decoder-epoch-13-avg-2-chunk-16-left-64.onnx";
     const JOINER: &str = "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx";
-    const KEYWORDS: &str = "HH EY1 L UW1 IY0 @Hey_LOOI :1.5 #0.25\nh ēi l ù y ī @嘿露伊 :1.5 #0.25\nn ǐ h ǎo l ù y ī @你好露伊 :1.5 #0.25\n";
 
     #[repr(C)]
     struct Transducer {
@@ -152,7 +182,7 @@ mod mobile {
                 "tokens.txt",
                 include_bytes!(concat!(env!("LOOI_KWS_MODEL_DIR"), "/tokens.txt")),
             )?;
-            let keywords = install(&base, "keywords.txt", KEYWORDS.as_bytes())?;
+            let keywords = install_exact(&base, "keywords.txt", KEYWORDS.as_bytes())?;
             let strings = [encoder, decoder, joiner, tokens, keywords]
                 .into_iter()
                 .map(|p| {
@@ -188,7 +218,7 @@ mod mobile {
                     nemo_ctc: ZipformerCtc { model: ptr::null() },
                     t_one_ctc: ZipformerCtc { model: ptr::null() },
                 },
-                max_active_paths: 16,
+                max_active_paths: 24,
                 num_trailing_blanks: 1,
                 keywords_score: 1.5,
                 keywords_threshold: 0.25,
@@ -317,5 +347,55 @@ impl KeywordSpotter {
     }
     pub fn accept_pcm16_with_timing(&mut self, _: &[u8]) -> Option<KwsDetection> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEYWORDS, install_exact};
+    use std::collections::HashSet;
+
+    #[test]
+    fn keywords_config_covers_xiaodi_variants_with_valid_syntax() {
+        let lines: Vec<&str> = KEYWORDS.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 8);
+
+        let mut labels = HashSet::new();
+        for line in lines {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let threshold = parts.last().expect("threshold");
+            let boost = parts[parts.len() - 2];
+            let label = parts[parts.len() - 3];
+            assert!(threshold.starts_with('#'), "missing #threshold in: {line}");
+            assert!(boost.starts_with(':'), "missing :boost in: {line}");
+            assert!(label.starts_with('@'), "missing @label in: {line}");
+            let tokens = &parts[..parts.len() - 3];
+            assert!(tokens.len() >= 6, "too few tokens in: {line}");
+            labels.insert(label);
+        }
+
+        for expected in [
+            "@小嘀小嘀",
+            "@小嘀你好",
+            "@你好小嘀",
+            "@小嘀同学",
+            "@小嘀在吗",
+            "@Hey_小嘀",
+            "@Hi_小嘀",
+        ] {
+            assert!(labels.contains(expected), "missing wake label {expected}");
+        }
+        for legacy in ["@Hey_LOOI", "@嘿露伊", "@你好露伊"] {
+            assert!(!labels.contains(legacy), "stale wake label {legacy}");
+        }
+    }
+
+    #[test]
+    fn install_exact_overwrites_same_length_modified_keywords() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p1 = install_exact(dir.path(), "keywords.txt", b"abcdef").expect("write1");
+        assert_eq!(std::fs::read(&p1).expect("read1"), b"abcdef");
+        let p2 = install_exact(dir.path(), "keywords.txt", b"123456").expect("write2");
+        assert_eq!(std::fs::read(&p2).expect("read2"), b"123456");
     }
 }

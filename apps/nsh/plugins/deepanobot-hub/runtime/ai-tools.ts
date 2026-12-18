@@ -1,28 +1,22 @@
-import { compile, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { PluginTaskTool } from "../../../runtime/plugins/contracts.js";
 import { getActiveFloorLabel, getActiveRobot, type DeepanoHubState } from "../contracts.js";
 import type { DeepanoHubWsClient } from "./ws-client.js";
 
-const emptySchema = compile(obj({}));
-const setModeSchema = compile(
-  obj({
-    mode: oneOf(["IDLE", "NAV", "FOLLOW", "MAP"] as const),
-    strategy: opt(str()),
-  }),
-);
-const gotoPlaceSchema = compile(
-  obj({
-    place: opt(str()),
-    x: opt(num()),
-    y: opt(num()),
-  }),
-);
-const followPersonSchema = compile(
-  obj({
-    person_id: opt(str()),
-    person_name: str(),
-  }),
-);
+const emptyParams = obj({});
+const setModeParams = obj({
+  mode: oneOf(["IDLE", "NAV", "FOLLOW", "MAP"] as const),
+  strategy: opt(str()),
+});
+const gotoPlaceParams = obj({
+  place: opt(str()),
+  x: opt(num()),
+  y: opt(num()),
+});
+const followPersonParams = obj({
+  person_id: opt(str()),
+  person_name: str(),
+});
 
 function jsonResult(value: unknown) {
   return {
@@ -54,7 +48,7 @@ export function buildDeepanoHubTaskTools(deps: {
       name: "deepanobot_status",
       label: "DeepanoBot Status",
       description: "Read current Deepano Edge Hub connection, active robot mode, battery, floor, and members.",
-      parameters: emptySchema.schema,
+      parameters: emptyParams,
       exposure: "deferred",
       namespace,
       execute: async () => {
@@ -75,7 +69,7 @@ export function buildDeepanoHubTaskTools(deps: {
       name: "deepanobot_set_mode",
       label: "Set DeepanoBot Mode",
       description: "Switch DeepanoBot operating mode (IDLE, NAV, FOLLOW, MAP).",
-      parameters: setModeSchema.schema,
+      parameters: setModeParams,
       exposure: "deferred",
       namespace,
       execute: async (_id, raw) => {
@@ -93,7 +87,7 @@ export function buildDeepanoHubTaskTools(deps: {
       name: "deepanobot_goto",
       label: "Navigate DeepanoBot",
       description: "Navigate DeepanoBot to a named room/place or to explicit (x, y) world coordinates in meters.",
-      parameters: gotoPlaceSchema.schema,
+      parameters: gotoPlaceParams,
       exposure: "deferred",
       namespace,
       execute: async (_id, raw) => {
@@ -114,7 +108,7 @@ export function buildDeepanoHubTaskTools(deps: {
       name: "deepanobot_follow_person",
       label: "Follow Family Member",
       description: "Start person following for a registered household member on DeepanoBot.",
-      parameters: followPersonSchema.schema,
+      parameters: followPersonParams,
       exposure: "deferred",
       namespace,
       execute: async (_id, raw) => {
