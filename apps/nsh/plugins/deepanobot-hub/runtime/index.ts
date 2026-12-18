@@ -261,7 +261,9 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         const turn = Number(args.turn ?? args.u_ang ?? 0);
         const uLin = Math.abs(speed) > 1 ? speed / 127 : speed;
         const uAng = Math.abs(turn) > 1 ? turn / 127 : turn;
-        this.ws.setTeleopVector(uLin, uAng, { target: robot.id, op: "robot.drive" });
+        const rawTtl = Number(args.ttl_ms ?? 300);
+        const ttlMs = Number.isFinite(rawTtl) ? Math.max(100, Math.min(500, Math.round(rawTtl))) : 300;
+        this.ws.sendDrivePulse(uLin, uAng, { target: robot.id, ttlMs });
         return {
           decision: "deny",
           code: "ROUTED_TO_DEEPANO_HUB",

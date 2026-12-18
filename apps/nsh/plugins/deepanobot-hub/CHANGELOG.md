@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-19
+
+- Round-2 独立盲审收口：`runtime/ws-client.ts` `stopTeleop` 仅在活跃遥操向量存在（`prev !== null`）时补发零速帧，根除 `lease.preempted` 触发 `SteplessWheel.onRelease()` 后反向补发零速帧并覆写抢占提示的问题；`runtime/index.ts` `control_looi_body` 拦截改用受限 `ttlMs`（`100–500 ms`）单脉冲 `sendDrivePulse` 替代无期限 `12 Hz` 定时器；同步上游 `contracts/` SSOT（`stream` 新增 `confirm_interrupt_task`）。注：自 `d984fd5` 移除 `ai-tools.ts` 中 `@earendil-works/pi-schema` `compile()` 调用后，打包器 tree-shake 了 `~40 KB` 编译器运行时，因此 `.nshpkg` 体积由 `0.1.2` 的 `155,167 B` 缩减至 `~114 KB`，本次升版至 `0.1.3` 以保证版本与产物哈希一一对应。
+
 ## [0.1.2] - 2026-12-18
 
 - 收口 `Phase 1b [T2]`（`SW-06 / ALG-01 / AC-06 / AC-11 / BL-008`）：新增 `runtime/face-tracking.ts` 对接 `vision.person-tracker` 前置镜像人脸追踪（`< 8°` 仅动眼 `setGaze` 不动轮，`>= 8°` 按 `+offsetX -> +u_ang` CCW 左转触发 `robot.drive` `bit4` 脉冲并遵守 `>= 400 ms` 冷却与 BLE/遥操退让）；新增 `runtime/ai-tools.ts` 注册 `deepanobot_*` 延迟任务工具；`StageCanvas` 支持等比缩略图轻点转世界坐标指点导航（`snapshotTapToWorld`）；`StageDrawer` `SteplessWheel` 绑定 `preemptResetSeq` 被顶物理归中。

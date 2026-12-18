@@ -265,8 +265,8 @@ export class DeepanoHubWsClient {
       clearInterval(this.teleopTimer);
       this.teleopTimer = null;
     }
-    if (sendZero && (prev || target)) {
-      this.sendStreamFrame(op ?? prev?.op ?? "robot.teleop", 0, 0, target ?? prev?.target, 100);
+    if (sendZero && prev) {
+      this.sendStreamFrame(op ?? prev.op, 0, 0, target ?? prev.target, 100);
     }
   }
 

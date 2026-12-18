@@ -2,7 +2,7 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.2";
+export const DEEPANOBOT_HUB_VERSION = "0.1.3";
 
 export type HubConnectionState =
   | "unpaired"
@@ -155,7 +155,6 @@ export function normalizeHubWsUrl(raw: string): string {
       candidate = `ws://${candidate}`;
     }
   }
-  // Phase 1 NSH 0.9.0 rustls-tls-webpki-roots rejects self-signed wss:// on LAN; keep user scheme if valid.
   const withoutHash = candidate.split("#")[0] ?? "";
   const withoutQuery = withoutHash.split("?")[0] ?? "";
   const match = /^(wss?):\/\/([^/]+)(\/.*)?$/i.exec(withoutQuery);

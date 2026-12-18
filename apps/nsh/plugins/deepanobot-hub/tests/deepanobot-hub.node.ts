@@ -552,7 +552,9 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       assert.equal(harness.getState().preemptionNotice, "已由其他设备接管控制");
       assert.equal(harness.getState().preemptResetSeq, 1);
 
+      await plugin.handleCommand({ type: "teleop_release" });
       await new Promise((r) => setTimeout(r, 20));
+      assert.equal(harness.getState().preemptionNotice, "已由其他设备接管控制");
       const countAfterStop = received.filter((m) => m.type === "stream").length;
       await new Promise((r) => setTimeout(r, 140));
       const postFrames = received.filter((m) => m.type === "stream").length - countAfterStop;
