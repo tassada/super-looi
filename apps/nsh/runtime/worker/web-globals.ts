@@ -394,6 +394,7 @@ export async function connectWorkerWebSocket(
   let closed = false;
   let closeCode: number | null = null;
   let closeReason: string | null = null;
+  let droppedDataFrames = 0;
 
   return {
     get closeCode() {
@@ -404,6 +405,9 @@ export async function connectWorkerWebSocket(
     },
     get tlsPeerSha256() {
       return tlsPeerSha256;
+    },
+    get droppedDataFrames() {
+      return droppedDataFrames;
     },
     async write(data: string | Uint8Array): Promise<void> {
       if (closed) throw new Error("WebSocket is closed");
@@ -420,8 +424,8 @@ export async function connectWorkerWebSocket(
         value?:
           | { type: "text"; data: string }
           | { type: "binary"; base64: string }
-          | { type: "close"; code: number; reason: string }
-          | { type: "error"; message: string }
+          | { type: "close"; code: number; reason: string; droppedDataFrames?: number }
+          | { type: "error"; message: string; droppedDataFrames?: number }
           | null;
         error?: string;
       };
@@ -437,9 +441,11 @@ export async function connectWorkerWebSocket(
         closed = true;
         closeCode = ev.code;
         closeReason = ev.reason;
+        if (typeof ev.droppedDataFrames === "number") droppedDataFrames = ev.droppedDataFrames;
         return null;
       }
       closed = true;
+      if (typeof ev.droppedDataFrames === "number") droppedDataFrames = ev.droppedDataFrames;
       throw new Error(ev.message);
     },
     async close(): Promise<void> {

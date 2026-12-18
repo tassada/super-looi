@@ -530,6 +530,9 @@ export class PluginHost {
           get tlsPeerSha256() {
             return raw.tlsPeerSha256 ?? null;
           },
+          get droppedDataFrames() {
+            return raw.droppedDataFrames ?? 0;
+          },
           dispose: () => {
             detachDispose();
             raw.dispose?.();

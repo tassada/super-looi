@@ -852,6 +852,7 @@ mod tests {
         assert_eq!(drained[0]["seq"], 6);
         assert_eq!(drained[3]["seq"], 9);
         assert_eq!(drained[4]["type"], "close");
+        assert_eq!(drained[4]["droppedDataFrames"], 6);
     }
 
     #[tokio::test]

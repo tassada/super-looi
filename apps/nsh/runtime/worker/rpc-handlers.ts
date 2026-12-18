@@ -234,15 +234,24 @@ export async function dispatchWorkerRpc(
       emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
       return config;
     }
-    case "voice.setWakeEnabled":
+    case "voice.setWakeEnabled": {
       await voice.setWakeEnabled(Boolean(params.enabled));
-      return voice.configuration();
-    case "voice.setWakeAutoTurnEnabled":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.setWakeAutoTurnEnabled": {
       await voice.setWakeAutoTurnEnabled(Boolean(params.enabled));
-      return voice.configuration();
-    case "voice.setWakeAckMode":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.setWakeAckMode": {
       await voice.setWakeAckMode(params.mode);
-      return voice.configuration();
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
     case "voice.refreshWakeAck":
       await voice.refreshWakeAck();
       emitEvent(

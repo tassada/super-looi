@@ -782,58 +782,37 @@ export function createRemoteRuntimeBridge(
     interrupt: () => client.call("voice.interrupt", {}),
     selectProvider: async (providerId: string) => {
       const cfg = await client.call("voice.selectProvider", { providerId });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     configure: async (input: any) => {
       const cfg = await client.call("voice.configure", { input });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     clearCredentials: async (providerId: string) => {
       const cfg = await client.call("voice.clearCredentials", { providerId });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     configureVoiceId: async (voiceId: string) => {
       const cfg = await client.call("voice.configureVoiceId", { voiceId });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     setWakeEnabled: async (enabled: boolean) => {
       const cfg = await client.call("voice.setWakeEnabled", { enabled });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     setWakeAutoTurnEnabled: async (enabled: boolean) => {
       const cfg = await client.call("voice.setWakeAutoTurnEnabled", { enabled });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     setWakeAckMode: async (mode: string) => {
       const cfg = await client.call("voice.setWakeAckMode", { mode });
-      if (cfg) {
-        state.voiceConfig = cfg;
-        callbacks.onVoiceState?.(state.voiceState);
-      }
+      if (cfg) state.voiceConfig = cfg;
       return cfg;
     },
     refreshWakeAck: () => client.call("voice.refreshWakeAck", {}),
