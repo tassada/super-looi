@@ -819,6 +819,32 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
 
       await plugin.handleCommand({ type: "clear_tls_pin", hostId: "h-tls" });
       assert.equal(harness.getState().hosts.find((h) => h.id === "h-tls")?.tlsPinnedSha256, undefined);
+
+      await assert.rejects(
+        () =>
+          plugin.handleCommand({
+            type: "pair_host",
+            id: "h-tls",
+            mode: "pair",
+            code: "87654321",
+            label: "Bad Pin",
+            primaryWsUrl: "192.168.3.44:18443",
+            tlsPinnedSha256: "not-a-valid-sha256",
+          }),
+        /指纹格式无效/,
+      );
+      await assert.rejects(
+        () =>
+          plugin.handleCommand({
+            type: "save_host",
+            id: "h-tls",
+            label: "Bad Pin",
+            primaryWsUrl: "192.168.3.44:18443",
+            tlsPinnedSha256: "a".repeat(63),
+          }),
+        /指纹格式无效/,
+      );
+      assert.equal(normalizeHubWsUrl("192.168.3.44:18443#frag"), "wss://192.168.3.44:18443/ws/hub/v1");
     } finally {
       await plugin.stop();
     }

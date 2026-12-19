@@ -158,7 +158,7 @@ export function isVoiceEstopText(text: string): boolean {
 }
 
 export function normalizeSha256Hex(raw: string | undefined | null): string | undefined {
-  const clean = String(raw ?? "").trim().replace(/:/g, "").toLowerCase();
+  const clean = String(raw ?? "").trim().replace(/[:-]/g, "").toLowerCase();
   return /^[0-9a-f]{64}$/.test(clean) ? clean : undefined;
 }
 
@@ -166,18 +166,16 @@ export function normalizeSha256Hex(raw: string | undefined | null): string | und
 export function normalizeHubWsUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  let candidate = trimmed;
+  let candidate = (trimmed.split("#")[0] ?? "").split("?")[0] ?? "";
   if (!/^wss?:\/\//i.test(candidate)) {
     if (/^https?:\/\//i.test(candidate)) {
       candidate = candidate.replace(/^http/i, "ws");
     } else {
-      const hostPart = (candidate.split("/")[0] ?? "").split("?")[0] ?? "";
+      const hostPart = candidate.split("/")[0] ?? "";
       candidate = /:18443$/i.test(hostPart) ? `wss://${candidate}` : `ws://${candidate}`;
     }
   }
-  const withoutHash = candidate.split("#")[0] ?? "";
-  const withoutQuery = withoutHash.split("?")[0] ?? "";
-  const match = /^(wss?):\/\/([^/]+)(\/.*)?$/i.exec(withoutQuery);
+  const match = /^(wss?):\/\/([^/]+)(\/.*)?$/i.exec(candidate);
   if (!match) return "";
   const scheme = match[1]!.toLowerCase();
   const authority = match[2]!.includes(":") ? match[2]! : `${match[2]!}:18100`;

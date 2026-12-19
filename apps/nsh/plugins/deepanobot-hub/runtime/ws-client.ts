@@ -418,30 +418,34 @@ export class DeepanoHubWsClient {
       const laneUrl = withWsLane(baseUrl, "ctrl");
       let conn: PluginWebSocketConnection | null = null;
       let promoted = false;
-      const usedPairAuth = this.pendingPairAuth !== null;
+      const handshakeState = { sentPairAuth: false };
       try {
         conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs, this.tlsPinnedSha256);
         if (this.stopped || !this.foreground || gen !== this.generation) {
           void conn.close(1000, "stale").catch(() => {});
           return;
         }
-        const welcome = await this.performHandshake(conn, "ctrl", !usedPairAuth);
+        const welcome = await this.performHandshake(conn, "ctrl", this.pendingPairAuth === null, handshakeState);
         if (this.stopped || !this.foreground || gen !== this.generation) {
           void conn.close(1000, "stale").catch(() => {});
           return;
         }
+        if (laneUrl.toLowerCase().startsWith("wss://")) {
+          const transportPin = normalizeSha256Hex(conn.tlsPeerSha256);
+          const welcomePin = normalizeSha256Hex(
+            typeof welcome.cert_sha256 === "string" ? welcome.cert_sha256 : undefined,
+          );
+          if (transportPin && welcomePin && transportPin !== welcomePin) {
+            throw new Error("ERR_TLS_PIN_MISMATCH: welcome cert_sha256 differs from TLS peer certificate");
+          }
+          if (!this.tlsPinnedSha256 && transportPin) {
+            this.tlsPinnedSha256 = transportPin;
+            this.opts.onTlsPeerSha256?.(transportPin);
+          }
+        }
         if (typeof welcome.issued_token === "string" && welcome.issued_token.trim()) {
           this.token = welcome.issued_token.trim();
           this.pendingPairAuth = null;
-        }
-        if (laneUrl.toLowerCase().startsWith("wss://") && !this.tlsPinnedSha256) {
-          const observedPin =
-            normalizeSha256Hex(conn.tlsPeerSha256) ??
-            normalizeSha256Hex(typeof welcome.cert_sha256 === "string" ? welcome.cert_sha256 : undefined);
-          if (observedPin) {
-            this.tlsPinnedSha256 = observedPin;
-            this.opts.onTlsPeerSha256?.(observedPin);
-          }
         }
         this.candidateIdx = (this.candidateIdx + tried) % this.candidateUrls.length;
         this.activeUrl = baseUrl;
@@ -466,11 +470,12 @@ export class DeepanoHubWsClient {
         }
         lastErr = err instanceof Error ? err.message : String(err);
         if (
-          usedPairAuth ||
+          handshakeState.sentPairAuth ||
           lastErr.includes("4401") ||
           lastErr.includes("4403") ||
           lastErr.includes("ERR_TLS_PIN_MISMATCH")
         ) {
+          this.pendingPairAuth = null;
           this.stopped = true;
           this.opts.onConnectionChange("error", { url: null, error: lastErr });
           return;
@@ -536,6 +541,7 @@ export class DeepanoHubWsClient {
     conn: PluginWebSocketConnection,
     lane: "ctrl" | "bulk",
     allowResume: boolean,
+    handshakeState?: { sentPairAuth: boolean },
   ): Promise<Record<string, unknown>> {
     const readWithTimeout = async (label: string) => {
       const chunk = await new Promise<string | Uint8Array | null>((resolve, reject) => {
@@ -575,6 +581,7 @@ export class DeepanoHubWsClient {
       if (lane === "ctrl" && this.pendingPairAuth) {
         const pair = this.pendingPairAuth;
         this.pendingPairAuth = null;
+        if (handshakeState) handshakeState.sentPairAuth = true;
         hello.auth = {
           scheme: pair.scheme,
           code: pair.code,

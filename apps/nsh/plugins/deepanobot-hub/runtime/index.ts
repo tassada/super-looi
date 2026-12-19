@@ -321,14 +321,18 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "save_host": {
         const norm = normalizeHubWsUrl(cmd.primaryWsUrl);
-        if (!norm) throw new Error("请输入有效的 ws:// Hub 地址");
+        if (!norm) throw new Error("请输入有效的 ws:// 或 wss:// Hub 地址");
         const fallbacks = (cmd.fallbackWsUrls ?? []).map(normalizeHubWsUrl).filter((u) => Boolean(u) && u !== norm);
         const id = cmd.id && cmd.id.trim() ? cmd.id.trim() : makeShortId("hub");
         const existing = st.hosts.find((h) => h.id === id);
-        const pin =
-          cmd.tlsPinnedSha256 !== undefined
-            ? normalizeSha256Hex(cmd.tlsPinnedSha256)
-            : existing?.tlsPinnedSha256;
+        let pin = existing?.tlsPinnedSha256;
+        if (typeof cmd.tlsPinnedSha256 === "string" && cmd.tlsPinnedSha256.trim().length > 0) {
+          const parsedPin = normalizeSha256Hex(cmd.tlsPinnedSha256);
+          if (!parsedPin) {
+            throw new Error("TLS SHA-256 指纹格式无效，请输入 64 位十六进制字符");
+          }
+          pin = parsedPin;
+        }
         const profile: HubHostProfile = {
           id,
           label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "Deepano Hub",
@@ -362,10 +366,14 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         const fallbacks = (cmd.fallbackWsUrls ?? []).map(normalizeHubWsUrl).filter((u) => Boolean(u) && u !== norm);
         const id = cmd.id && cmd.id.trim() ? cmd.id.trim() : makeShortId("hub");
         const existing = st.hosts.find((h) => h.id === id);
-        const pin =
-          cmd.tlsPinnedSha256 !== undefined
-            ? normalizeSha256Hex(cmd.tlsPinnedSha256)
-            : existing?.tlsPinnedSha256;
+        let pin = existing?.tlsPinnedSha256;
+        if (typeof cmd.tlsPinnedSha256 === "string" && cmd.tlsPinnedSha256.trim().length > 0) {
+          const parsedPin = normalizeSha256Hex(cmd.tlsPinnedSha256);
+          if (!parsedPin) {
+            throw new Error("TLS SHA-256 指纹格式无效，请输入 64 位十六进制字符");
+          }
+          pin = parsedPin;
+        }
         const profile: HubHostProfile = {
           id,
           label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "Deepano Hub",
