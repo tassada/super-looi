@@ -678,6 +678,10 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
   it("supports Phase A pair_host (pair-code-v1), welcome.issued_token persistence, TLS TOFU pinning, and ERR_TLS_PIN_MISMATCH stop", async () => {
     assert.equal(normalizeHubWsUrl("192.168.3.44"), "wss://192.168.3.44:18443/ws/hub/v1");
     assert.equal(normalizeHubWsUrl("127.0.0.1"), "ws://127.0.0.1:18100/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("127.0.0.2"), "ws://127.0.0.2:18100/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("::1"), "ws://[::1]:18100/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("127.example.com"), "wss://127.example.com:18443/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("127.999.0.1"), "wss://127.999.0.1:18443/ws/hub/v1");
     assert.equal(normalizeHubWsUrl("192.168.3.44:18443"), "wss://192.168.3.44:18443/ws/hub/v1");
     assert.equal(normalizeHubWsUrl("192.168.3.44:18100"), "ws://192.168.3.44:18100/ws/hub/v1");
 

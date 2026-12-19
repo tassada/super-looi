@@ -41,6 +41,7 @@ export function DeepanoSettingsView(props: {
   const pairCodeDraft = signal("");
   const joinPinDraft = signal("");
   const firstTimeHint = signal(false);
+  const dismissedJoinPinErr = signal("");
   const fallbackDraft = signal("");
   const pinDraft = signal("");
   const tokenDraft = signal("");
@@ -52,11 +53,9 @@ export function DeepanoSettingsView(props: {
 
   const needsJoinPinInput = () => {
     const clean = pairCodeDraft().replace(/\D+/g, "");
-    return (
-      firstTimeHint() ||
-      clean === "000000" ||
-      String(st().lastError ?? "").includes("join_pin_required")
-    );
+    const rawErr = String(st().lastError ?? "");
+    const errNeedsPin = rawErr.includes("join_pin_required") && rawErr !== dismissedJoinPinErr();
+    return firstTimeHint() || clean === "000000" || errNeedsPin;
   };
 
   const statusText = () => {
@@ -110,6 +109,7 @@ export function DeepanoSettingsView(props: {
         pairCodeDraft.set("");
         joinPinDraft.set("");
         firstTimeHint.set(false);
+        dismissedJoinPinErr.set("");
         props.ctx.notify("正在连接小嘀...");
       })
       .catch((err) => localErr.set(err instanceof Error && /[\u4e00-\u9fa5]/.test(err.message) ? err.message : formatHubError(String(err))));
@@ -192,7 +192,22 @@ export function DeepanoSettingsView(props: {
                 kind="quiet"
                 onPress={() => {
                   firstTimeHint.set(true);
+                  dismissedJoinPinErr.set("");
                   if (!pairCodeDraft().trim()) pairCodeDraft.set("000000");
+                }}
+              />
+            </If>
+            <If when={needsJoinPinInput()}>
+              <ActionButton
+                label="返回普通连接"
+                compact
+                kind="quiet"
+                onPress={() => {
+                  firstTimeHint.set(false);
+                  joinPinDraft.set("");
+                  if (pairCodeDraft().replace(/\D+/g, "") === "000000") pairCodeDraft.set("");
+                  dismissedJoinPinErr.set(String(st().lastError ?? ""));
+                  localErr.set("");
                 }}
               />
             </If>
@@ -323,6 +338,7 @@ export function DeepanoSettingsView(props: {
                                 props.ctx.notify("已移除该小嘀");
                               }
                             })
+                            .catch((err) => localErr.set(formatHubError(String(err))))
                         }
                       />
                     </View>

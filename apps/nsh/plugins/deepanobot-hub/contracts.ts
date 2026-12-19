@@ -166,13 +166,16 @@ export function normalizeSha256Hex(raw: string | undefined | null): string | und
 }
 
 /** Normalize a user-entered Hub host/URL into a clean `ws://host:port/ws/hub/v1` without query params. */
+const IPV4_LOOPBACK_RE = /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
 function isBareLoopbackHost(hostPort: string): boolean {
   const lower = hostPort.toLowerCase();
   if (lower.startsWith("[")) {
     return lower === "[::1]" || lower.startsWith("[::1]:");
   }
+  if (lower === "::1") return true;
   const hostOnly = lower.split(":")[0] ?? "";
-  return hostOnly === "localhost" || hostOnly === "127.0.0.1" || hostOnly.startsWith("127.");
+  return hostOnly === "localhost" || IPV4_LOOPBACK_RE.test(hostOnly);
 }
 
 function hasExplicitPort(hostPort: string): boolean {
@@ -190,7 +193,11 @@ export function normalizeHubWsUrl(raw: string): string {
     if (/^https?:\/\//i.test(candidate)) {
       candidate = candidate.replace(/^http/i, "ws");
     } else {
-      const hostPart = candidate.split("/")[0] ?? "";
+      let hostPart = candidate.split("/")[0] ?? "";
+      if (hostPart === "::1") {
+        candidate = `[::1]${candidate.slice(3)}`;
+        hostPart = "[::1]";
+      }
       const preferTls = /:18443$/i.test(hostPart) || (!hasExplicitPort(hostPart) && !isBareLoopbackHost(hostPart));
       candidate = preferTls ? `wss://${candidate}` : `ws://${candidate}`;
     }
