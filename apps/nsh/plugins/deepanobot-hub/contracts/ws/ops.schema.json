@@ -41,7 +41,7 @@
       "additionalProperties": false,
       "properties": {
         "mode": { "enum": ["IDLE", "NAV", "FOLLOW", "MAP", "ROAM", "INTERACT", "MAPLESS_AVOID"] },
-        "strategy": { "enum": ["exhaustive", "manual"] },
+        "strategy": { "enum": ["exhaustive", "reimpl", "manual"] },
         "variant": { "type": "string" },
         "params": { "type": "object" },
         "force_takeover": { "type": "boolean" },
