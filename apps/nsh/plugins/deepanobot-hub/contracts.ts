@@ -2,7 +2,7 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.4";
+export const DEEPANOBOT_HUB_VERSION = "0.1.5";
 
 export type HubConnectionState =
   | "unpaired"

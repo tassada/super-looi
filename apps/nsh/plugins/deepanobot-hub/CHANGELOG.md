@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.5] - 2026-12-19
+
+- 消费级配对体验升级（对齐方案 C，零 Rust 宿主改动、零新增插件权限）：精简 `ui/SettingsView.tsx`，默认仅展示小嘀地址、配对码/初始密码及「配对加入 / 首次绑定」双主按钮与中文指引，将备注名称、备用地址、TLS 指纹与手动令牌折叠至「高级选项」，并将所有服务端关闭码与错误映射为中文提示。
+
 ## [0.1.4] - 2026-12-19
 
 - 接入 Phase A 无云配对与 TLS TOFU/Pin（零 Rust 宿主改动、零新增插件权限，全复用既有 `network.websocket` 与 `storage.secrets`）：`contracts.ts` 为 `HubHostProfile` 增加 `tlsPinnedSha256`、新增 `pair_host` / `clear_tls_pin` 命令与 `normalizeSha256Hex`，`normalizeHubWsUrl` 对省略协议的 `:18443` 默认补全 `wss://`；`runtime/ws-client.ts` 与 `runtime/index.ts` 支持经 `wss://` 首次 `tlsTofu: true` 持久化 `tlsPeerSha256`（后续严格 `tlsPinnedSha256` 校验，遇 `ERR_TLS_PIN_MISMATCH` 立即停连），支持 `pair-code-v1` / `claim-code-v1` 一次性握手并将 `welcome.issued_token` 写入 `ctx.secrets` 后自动切换为 `hmac-sha256-v1`；`ui/SettingsView.tsx` 新增配对码/首次绑定入口与证书指纹展示/重置按钮；同步上游 `contracts/` SSOT（`edf293f`）。
