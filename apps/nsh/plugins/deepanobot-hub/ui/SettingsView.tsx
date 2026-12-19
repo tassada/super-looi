@@ -3,18 +3,34 @@ import { ActionButton, TextField } from "../../../ui/Controls";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import type { DeepanoHubCommand, DeepanoHubState } from "../contracts";
 
+function formatRoleLabel(role: string | null): string {
+  if (role === "parent_admin") return "主人（管理员）";
+  if (role === "member") return "家庭成员";
+  if (role === "child") return "儿童";
+  if (role === "ai_agent") return "AI 助手";
+  return "";
+}
+
 function formatHubError(raw: string | null): string {
   const msg = String(raw ?? "");
+  if (msg.includes("join_pin_required")) return "这台小嘀尚未激活，请在下方设置你的 8 位数字主人密码后再点「连接」";
   if (msg.includes("reset_window_closed")) return "请将小嘀断电重启后 3 分钟内再试（或连机器人热点）";
-  if (msg.includes("invalid_setup_code")) return "初始密码不正确（出厂默认 000000）";
-  if (msg.includes("invalid_pair_code")) return "配对码不正确或已失效，请在主人手机重新生成";
-  if (msg.includes("pair_code_expired")) return "配对码已过期（2 分钟有效），请重新生成";
-  if (msg.includes("already_claimed")) return "小嘀已有主人，请改用主人手机生成的 8 位配对码点「配对加入」";
+  if (msg.includes("invalid_setup_code")) return "初始码不正确（出厂默认 000000，贴纸机请核对机身贴纸）";
+  if (msg.includes("invalid_pair_code")) return "密码或邀请码不正确，请检查后重试";
+  if (msg.includes("pair_code_expired")) return "一次性邀请码已过期（2 分钟有效），请在管理员设备重新生成";
+  if (msg.includes("already_claimed")) return "小嘀已激活，请直接输入你的 8 位主人密码点「连接」";
+  if (msg.includes("device_already_active")) return "设备标识冲突，请重新点「连接」重试";
+  if (msg.includes("invalid_pair_auth")) return "密码格式不正确，请确认 8 位主人密码或初始码 000000";
   if (msg.includes("rate_limited")) return "输错次数过多，请 15 分钟后再试";
-  if (msg.includes("tls_required")) return "请使用安全地址（端口号 18443）进行配对";
-  if (msg.includes("ERR_TLS_PIN_MISMATCH")) return "安全证书已变化，若重装过 Hub 请先点「重置指纹」";
-  if (msg.includes("4401")) return "登录已失效或设备已被移除，请重新配对";
-  return msg || "连接失败，请检查地址与网络";
+  if (msg.includes("tls_required")) return "请使用安全连接（直接填 IP 即可，或指定端口 18443）";
+  if (msg.includes("ERR_TLS_PIN_MISMATCH")) return "安全证书已变化，若重装过系统请先点「重置指纹」";
+  if (msg.includes("device_revoked")) return "此设备已被主人移除，请重新输入 8 位主人密码连接";
+  if (msg.includes("pairing_reset")) return "小嘀已重置绑定，请使用新的 8 位主人密码重新连接";
+  if (msg.includes("4401")) return "登录已失效或凭据不匹配，请重新输入 8 位主人密码连接";
+  if (msg.includes("4403")) return "当前设备连接数已达上限，请稍后再试";
+  if (msg.includes("timeout") || msg.includes("Timeout")) return "连接超时，请确认手机与小嘀在同一 Wi-Fi 下且地址正确";
+  if (msg.includes("connect") || msg.includes("Connect") || msg.includes("refused")) return "无法连接到小嘀，请检查地址与小嘀电源";
+  return "连接失败，请检查地址、网络与密码";
 }
 
 export function DeepanoSettingsView(props: {
@@ -23,6 +39,8 @@ export function DeepanoSettingsView(props: {
   const labelDraft = signal("");
   const urlDraft = signal("");
   const pairCodeDraft = signal("");
+  const joinPinDraft = signal("");
+  const firstTimeHint = signal(false);
   const fallbackDraft = signal("");
   const pinDraft = signal("");
   const tokenDraft = signal("");
@@ -32,10 +50,21 @@ export function DeepanoSettingsView(props: {
   const st = () => props.ctx.state();
   const busy = () => props.ctx.busy();
 
+  const needsJoinPinInput = () => {
+    const clean = pairCodeDraft().replace(/\D+/g, "");
+    return (
+      firstTimeHint() ||
+      clean === "000000" ||
+      String(st().lastError ?? "").includes("join_pin_required")
+    );
+  };
+
   const statusText = () => {
     const s = st();
     if (s.connectionState === "connected") {
-      return `已连接 · ${s.activeConnectedUrl ?? ""}${s.rttMs !== null ? ` (${s.rttMs} ms)` : ""}`;
+      const role = formatRoleLabel(s.selfRole);
+      const rtt = s.rttMs !== null ? ` (${s.rttMs} ms)` : "";
+      return `已连接${role ? ` · ${role}` : ""}${rtt}`;
     }
     if (s.connectionState === "backgrounded") return "后台休眠";
     if (s.connectionState === "reconnecting") return "正在重连...";
@@ -44,19 +73,23 @@ export function DeepanoSettingsView(props: {
     return s.hosts.length > 0 ? "已断开" : "未连接";
   };
 
-  const handlePair = (mode: "pair" | "claim") => {
+  const handleConnect = () => {
     const url = urlDraft().trim();
-    const code = pairCodeDraft().trim();
+    const code = pairCodeDraft().trim().replace(/[\s-]+/g, "");
+    const joinPin = joinPinDraft().replace(/\D+/g, "");
     if (!url) {
-      localErr.set("请输入小嘀地址（如 192.168.3.44:18443）");
+      localErr.set("请输入小嘀地址（如 192.168.3.44）");
       return;
     }
     if (!code) {
-      localErr.set(mode === "claim" ? "请输入 6 位初始密码（默认 000000）" : "请输入主人手机上的 8 位配对码");
+      localErr.set("请输入 8 位主人密码，或首次激活初始码 000000");
+      return;
+    }
+    if (needsJoinPinInput() && joinPin.length !== 8) {
+      localErr.set("首次激活请设置一个 8 位纯数字主人密码");
       return;
     }
     localErr.set("");
-    pairCodeDraft.set("");
     const fallbacks = fallbackDraft()
       .split(",")
       .map((x) => x.trim())
@@ -64,8 +97,9 @@ export function DeepanoSettingsView(props: {
     void props.ctx
       .sendCommand({
         type: "pair_host",
-        mode,
+        mode: "auto",
         code,
+        ...(joinPin ? { joinPin } : {}),
         label: labelDraft().trim(),
         primaryWsUrl: url,
         fallbackWsUrls: fallbacks,
@@ -73,15 +107,18 @@ export function DeepanoSettingsView(props: {
         activate: true,
       })
       .then(() => {
-        props.ctx.notify(mode === "claim" ? "正在进行首次绑定..." : "正在配对连接...");
+        pairCodeDraft.set("");
+        joinPinDraft.set("");
+        firstTimeHint.set(false);
+        props.ctx.notify("正在连接小嘀...");
       })
-      .catch((err) => localErr.set(formatHubError(err instanceof Error ? err.message : String(err))));
+      .catch((err) => localErr.set(err instanceof Error && /[\u4e00-\u9fa5]/.test(err.message) ? err.message : formatHubError(String(err))));
   };
 
   const handleSave = () => {
     const url = urlDraft().trim();
     if (!url) {
-      localErr.set("请输入小嘀地址（如 192.168.3.44:18443）");
+      localErr.set("请输入小嘀地址（如 192.168.3.44）");
       return;
     }
     localErr.set("");
@@ -101,9 +138,9 @@ export function DeepanoSettingsView(props: {
       })
       .then(() => {
         tokenDraft.set("");
-        props.ctx.notify("已保存并切换 Hub 主机");
+        props.ctx.notify("已保存并切换小嘀主机");
       })
-      .catch((err) => localErr.set(formatHubError(err instanceof Error ? err.message : String(err))));
+      .catch((err) => localErr.set(err instanceof Error && /[\u4e00-\u9fa5]/.test(err.message) ? err.message : formatHubError(String(err))));
   };
 
   return (
@@ -114,28 +151,51 @@ export function DeepanoSettingsView(props: {
             连接小嘀机器人
           </Text>
           <Text class="text-muted-foreground text-xs">
-            已有主人请在「小嘀家 → 设置 → 家庭成员与设备」生成 8 位配对码后点「配对加入」；全新未绑定小嘀请填默认 000000 点「首次绑定」（需开机 3 分钟内）。
+            直接填小嘀 IP 与你的 8 位主人密码（或家人邀请码）点「连接」即可；全新未激活小嘀请填默认 000000 并设置自己的 8 位密码（通电 3 分钟内）。
           </Text>
           <TextField
             label="小嘀地址"
             value={urlDraft()}
             onChange={(v) => urlDraft.set(v)}
-            placeholder="192.168.3.44:18443"
+            placeholder="192.168.3.44"
             mono
           />
           <TextField
-            label="配对码 / 初始密码"
+            label="8 位密码 / 初始码"
             value={pairCodeDraft()}
             onChange={(v) => pairCodeDraft.set(v)}
-            placeholder="8 位配对码，或首次绑定填 000000"
+            placeholder="8 位主人密码，或首次填 000000"
+            masked
+            revealable
             mono
           />
+          <If when={needsJoinPinInput()}>
+            <TextField
+              label="设置 8 位数字主人密码"
+              value={joinPinDraft()}
+              onChange={(v) => joinPinDraft.set(v.replace(/\D+/g, "").slice(0, 8))}
+              placeholder="任意 8 位数字（以后所有设备通用）"
+              masked
+              revealable
+              mono
+            />
+          </If>
           <If when={Boolean(localErr())}>
             <Text class="text-destructive text-xs">{localErr()}</Text>
           </If>
           <View class="flex-row gap-2">
-            <ActionButton label="配对加入" kind="primary" compact busy={busy()} onPress={() => handlePair("pair")} />
-            <ActionButton label="首次绑定" compact busy={busy()} onPress={() => handlePair("claim")} />
+            <ActionButton label="连接" kind="primary" compact busy={busy()} onPress={handleConnect} />
+            <If when={!needsJoinPinInput()}>
+              <ActionButton
+                label="全新激活"
+                compact
+                kind="quiet"
+                onPress={() => {
+                  firstTimeHint.set(true);
+                  if (!pairCodeDraft().trim()) pairCodeDraft.set("000000");
+                }}
+              />
+            </If>
           </View>
 
           <View class="flex-row gap-2">
@@ -159,7 +219,7 @@ export function DeepanoSettingsView(props: {
                 label="备用地址（逗号分隔，可填 .local）"
                 value={fallbackDraft()}
                 onChange={(v) => fallbackDraft.set(v)}
-                placeholder="ubuntu.local:18443"
+                placeholder="ubuntu.local"
                 mono
               />
               <TextField
@@ -187,10 +247,15 @@ export function DeepanoSettingsView(props: {
       <View class="flex-1 min-w-0 min-h-0 rounded-2xl border border-border bg-card overflow-hidden">
         <Scroll class="flex-1 min-h-0" contentClass="p-3.5 gap-3">
           <Text class="text-foreground text-sm font-bold" role="header">
-            连接状态与已保存主机
+            连接状态与已保存小嘀
           </Text>
           <View class="rounded-xl bg-background p-2.5 gap-1">
             <Text class="text-foreground text-xs font-medium">{statusText()}</Text>
+            <If when={Boolean(st().activeConnectedUrl)}>
+              <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
+                {st().activeConnectedUrl ?? ""}
+              </Text>
+            </If>
             <Text class="text-muted-foreground text-xs">
               {`LOOI 底座：${st().bleYielded ? "已连接（已自动退让）" : "未连接（由小嘀接管）"}`}
             </Text>
@@ -212,7 +277,7 @@ export function DeepanoSettingsView(props: {
 
           <If
             when={st().hosts.length > 0}
-            else={<Text class="text-muted-foreground text-xs">尚未添加小嘀主机，请在左侧输入地址和配对码。</Text>}
+            else={<Text class="text-muted-foreground text-xs">尚未添加小嘀，请在左侧输入地址和密码连接。</Text>}
           >
             <View class="gap-1.5">
               <Each of={st().hosts} key={(h) => h.id}>
@@ -222,11 +287,6 @@ export function DeepanoSettingsView(props: {
                     <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
                       {h().primaryWsUrl}
                     </Text>
-                    <If when={Boolean(h().tlsPinnedSha256)}>
-                      <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
-                        {`已绑定安全证书：${(h().tlsPinnedSha256 ?? "").slice(0, 12)}...`}
-                      </Text>
-                    </If>
                     <View class="flex-row gap-1.5">
                       <ActionButton
                         label={h().id === st().activeHostId ? "当前使用" : "切换"}
@@ -249,11 +309,21 @@ export function DeepanoSettingsView(props: {
                         />
                       </If>
                       <ActionButton
-                        label="删除"
+                        label="移除"
                         compact
                         kind="danger"
                         disabled={busy()}
-                        onPress={() => void props.ctx.sendCommand({ type: "delete_host", hostId: h().id })}
+                        onPress={() =>
+                          void props.ctx
+                            .sendCommand<{ ok?: boolean; lastAdmin?: boolean }>({ type: "delete_host", hostId: h().id })
+                            .then((res) => {
+                              if (res?.lastAdmin) {
+                                props.ctx.notify("已从本机移除；你是唯一主人，如需彻底解绑请在网页端用 000000 重置");
+                              } else {
+                                props.ctx.notify("已移除该小嘀");
+                              }
+                            })
+                        }
                       />
                     </View>
                   </View>

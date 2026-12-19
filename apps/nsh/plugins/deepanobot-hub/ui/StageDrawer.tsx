@@ -33,7 +33,7 @@ export function DeepanoStageDrawer(props: {
   const robot = () => getActiveRobot(st());
   const mode = () => (robot()?.activeMode ?? "IDLE").toUpperCase();
   const online = () => st().connectionState === "connected" && Boolean(robot()?.connected);
-  const qrUrl = () => deriveCompanionHttpUrl(st().activeConnectedUrl ?? st().hosts[0]?.primaryWsUrl, st().qrTarget);
+  const qrUrl = () => deriveCompanionHttpUrl(st().activeConnectedUrl ?? st().hosts[0]?.primaryWsUrl, "home_map");
   const usedMb = () => (st().totalMapBytes / 1_000_000).toFixed(1);
   const quotaMb = () => Math.max(1, st().quotaMapBytes / 1_000_000).toFixed(0);
 
@@ -238,28 +238,13 @@ export function DeepanoStageDrawer(props: {
           </View>
 
           <View class="w-56 gap-2 items-center justify-center rounded-2xl bg-stage-tile border border-stage-pill-border p-2.5">
-            <View class="flex-row gap-1.5 w-full">
-              <Button
-                testID="deepano-qr-homemap"
-                onPress={() => void props.ctx.sendCommand({ type: "set_qr_target", target: "home_map" })}
-                class={`flex-1 py-1 rounded-lg border items-center ${st().qrTarget === "home_map" ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-panel border-stage-pill-border"}`}
-              >
-                <Text class="text-stage-fg text-xs">/home-map</Text>
-              </Button>
-              <Button
-                testID="deepano-qr-cockpit"
-                onPress={() => void props.ctx.sendCommand({ type: "set_qr_target", target: "cockpit" })}
-                class={`flex-1 py-1 rounded-lg border items-center ${st().qrTarget === "cockpit" ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-panel border-stage-pill-border"}`}
-              >
-                <Text class="text-stage-fg text-xs">/cockpit</Text>
-              </Button>
-            </View>
+            <Text class="text-stage-fg text-xs font-semibold">小嘀家网页管理台</Text>
             <QrCodeCanvas
               value={qrUrl()}
               size={132}
               surface="stage"
-              label="扫码打开（不含 Token）"
-              emptyLabel="请先配对 Hub"
+              label="扫码打开（用 8 位主人密码进入）"
+              emptyLabel="请先连接小嘀"
               testID="deepano-stage-qr"
               onNotify={(msg) => props.ctx.notify(msg)}
             />
@@ -268,11 +253,11 @@ export function DeepanoStageDrawer(props: {
               disabled={!qrUrl()}
               onPress={() => {
                 void Clipboard.writeText(qrUrl());
-                props.ctx.notify("已复制无 Token 链接");
+                props.ctx.notify("已复制小嘀家网址");
               }}
               class="w-full py-1.5 rounded-xl bg-stage-mist-bg border border-stage-mist-border items-center"
             >
-              <Text class="text-stage-fg text-xs font-medium">复制链接</Text>
+              <Text class="text-stage-fg text-xs font-medium">复制网址</Text>
             </Button>
           </View>
         </View>

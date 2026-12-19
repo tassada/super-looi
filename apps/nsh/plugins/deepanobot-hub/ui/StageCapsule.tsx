@@ -25,7 +25,7 @@ export function DeepanoStageCapsule(props: {
 
   const summaryLine = () => {
     const r = robot();
-    if (!online() || !r) return st().connectionState === "unpaired" ? "未配对 Hub" : "Hub 重连中";
+    if (!online() || !r) return st().connectionState === "unpaired" ? "未连接小嘀" : "小嘀重连中";
     const bat = r.batteryPct !== null ? ` · ${r.batteryPct}%` : "";
     return `${r.activeMode} · ${getActiveFloorLabel(st())}${bat}`;
   };
@@ -35,6 +35,10 @@ export function DeepanoStageCapsule(props: {
       <Button
         testID="deepano-capsule-open"
         onPress={() => {
+          if (st().connectionState === "unpaired" || st().hosts.length === 0) {
+            props.ctx.openPluginSettings();
+            return;
+          }
           const next = st().stageMode === "S1" ? "S2" : "S1";
           void props.ctx.sendCommand({ type: "set_stage_mode", mode: next });
         }}

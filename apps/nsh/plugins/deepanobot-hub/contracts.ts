@@ -2,7 +2,7 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.5";
+export const DEEPANOBOT_HUB_VERSION = "0.1.6";
 
 export type HubConnectionState =
   | "unpaired"
@@ -23,6 +23,7 @@ export interface HubHostProfile {
   readonly primaryWsUrl: string;
   readonly fallbackWsUrls: readonly string[];
   readonly tlsPinnedSha256?: string;
+  readonly deviceId?: string;
 }
 
 export interface HubRobotSummary {
@@ -77,6 +78,7 @@ export interface DeepanoHubState {
   readonly activeHostId: string | null;
   readonly activeConnectedUrl: string | null;
   readonly connectionState: HubConnectionState;
+  readonly selfRole: string | null;
   readonly bulkConnected: boolean;
   readonly rttMs: number | null;
   readonly lastError: string | null;
@@ -120,8 +122,9 @@ export type DeepanoHubCommand =
   | {
       readonly type: "pair_host";
       readonly id?: string;
-      readonly mode: "pair" | "claim";
+      readonly mode: "auto" | "pair" | "claim";
       readonly code: string;
+      readonly joinPin?: string;
       readonly label: string;
       readonly primaryWsUrl: string;
       readonly fallbackWsUrls?: readonly string[];
@@ -163,6 +166,22 @@ export function normalizeSha256Hex(raw: string | undefined | null): string | und
 }
 
 /** Normalize a user-entered Hub host/URL into a clean `ws://host:port/ws/hub/v1` without query params. */
+function isBareLoopbackHost(hostPort: string): boolean {
+  const lower = hostPort.toLowerCase();
+  if (lower.startsWith("[")) {
+    return lower === "[::1]" || lower.startsWith("[::1]:");
+  }
+  const hostOnly = lower.split(":")[0] ?? "";
+  return hostOnly === "localhost" || hostOnly === "127.0.0.1" || hostOnly.startsWith("127.");
+}
+
+function hasExplicitPort(hostPort: string): boolean {
+  if (hostPort.startsWith("[")) {
+    return /\]:\d+$/.test(hostPort);
+  }
+  return /:\d+$/.test(hostPort);
+}
+
 export function normalizeHubWsUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -172,13 +191,15 @@ export function normalizeHubWsUrl(raw: string): string {
       candidate = candidate.replace(/^http/i, "ws");
     } else {
       const hostPart = candidate.split("/")[0] ?? "";
-      candidate = /:18443$/i.test(hostPart) ? `wss://${candidate}` : `ws://${candidate}`;
+      const preferTls = /:18443$/i.test(hostPart) || (!hasExplicitPort(hostPart) && !isBareLoopbackHost(hostPart));
+      candidate = preferTls ? `wss://${candidate}` : `ws://${candidate}`;
     }
   }
   const match = /^(wss?):\/\/([^/]+)(\/.*)?$/i.exec(candidate);
   if (!match) return "";
   const scheme = match[1]!.toLowerCase();
-  const authority = match[2]!.includes(":") ? match[2]! : `${match[2]!}:18100`;
+  const defaultPort = scheme === "wss" ? "18443" : "18100";
+  const authority = hasExplicitPort(match[2]!) ? match[2]! : `${match[2]!}:${defaultPort}`;
   const pathPart = match[3] && match[3] !== "/" ? match[3] : "/ws/hub/v1";
   return `${scheme}://${authority}${pathPart}`;
 }

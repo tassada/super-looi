@@ -101,6 +101,7 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     activeHostId,
     activeConnectedUrl: null,
     connectionState: activeHostId ? "disconnected" : "unpaired",
+    selfRole: null,
     bulkConnected: false,
     rttMs: null,
     lastError: null,
@@ -177,6 +178,8 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
               this.ctx.secrets?.set(secretKeyForHost(activeId), issued);
               this.ws?.setToken(issued);
             }
+            const role = typeof msg.role === "string" ? msg.role : null;
+            this.ctx.setState((prev) => ({ ...prev, selfRole: role }));
             if (msg.snapshot && typeof msg.snapshot === "object") {
               this.applySnapshot(msg.snapshot as Record<string, unknown>);
             }
@@ -339,6 +342,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           primaryWsUrl: norm,
           fallbackWsUrls: fallbacks,
           ...(pin ? { tlsPinnedSha256: pin } : {}),
+          ...(existing?.deviceId ? { deviceId: existing.deviceId } : {}),
         };
         const nextHosts = [...st.hosts.filter((h) => h.id !== id), profile];
         this.ctx.storage.set(KEY_HOSTS, nextHosts);
@@ -361,7 +365,11 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         if (!norm) throw new Error("请输入有效的 Hub 地址");
         const cleanCode = cmd.code.trim().replace(/[\s-]+/g, "");
         if (!/^[A-Za-z0-9]{6,64}$/.test(cleanCode)) {
-          throw new Error("请输入 6–64 位配对码或初始绑定码");
+          throw new Error("请输入 8 位主人密码、邀请码或初始码 000000");
+        }
+        const rawJoinPin = typeof cmd.joinPin === "string" ? cmd.joinPin.trim().replace(/[\s-]+/g, "") : "";
+        if ((cmd.mode === "claim" || rawJoinPin.length > 0) && !/^\d{8}$/.test(rawJoinPin)) {
+          throw new Error("请输入 8 位纯数字主人密码");
         }
         const fallbacks = (cmd.fallbackWsUrls ?? []).map(normalizeHubWsUrl).filter((u) => Boolean(u) && u !== norm);
         const id = cmd.id && cmd.id.trim() ? cmd.id.trim() : makeShortId("hub");
@@ -374,12 +382,14 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           }
           pin = parsedPin;
         }
+        const freshDeviceId = makeShortId("mob");
         const profile: HubHostProfile = {
           id,
-          label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "Deepano Hub",
+          label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "小嘀",
           primaryWsUrl: norm,
           fallbackWsUrls: fallbacks,
           ...(pin ? { tlsPinnedSha256: pin } : {}),
+          deviceId: freshDeviceId,
         };
         const nextHosts = [...st.hosts.filter((h) => h.id !== id), profile];
         this.ctx.storage.set(KEY_HOSTS, nextHosts);
@@ -391,11 +401,14 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           await this.ws.stop();
           this.resetRobotState(id);
           const urls = buildCandidateWsUrls(profile);
+          const scheme = cmd.mode === "claim" ? "claim-code-v1" : cmd.mode === "pair" ? "pair-code-v1" : "auto";
           this.ws.configure(urls, "", true, {
             tlsPinnedSha256: profile.tlsPinnedSha256,
+            deviceId: freshDeviceId,
             pendingPairAuth: {
-              scheme: cmd.mode === "claim" ? "claim-code-v1" : "pair-code-v1",
+              scheme,
               code: cleanCode,
+              ...(rawJoinPin ? { joinPin: rawJoinPin } : {}),
               deviceName: profile.label,
             },
           });
@@ -423,10 +436,19 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         return { ok: true };
       }
       case "delete_host": {
+        const wasActive = st.activeHostId === cmd.hostId;
+        let lastAdmin = false;
+        if (wasActive && this.ws?.isCtrlConnected()) {
+          try {
+            await this.ws.rpc("hub.devices.revoke_self", {}, { timeoutMs: 1_500 });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("last active parent_admin")) lastAdmin = true;
+          }
+        }
         const nextHosts = st.hosts.filter((h) => h.id !== cmd.hostId);
         this.ctx.storage.set(KEY_HOSTS, nextHosts);
         this.ctx.secrets?.delete(secretKeyForHost(cmd.hostId));
-        const wasActive = st.activeHostId === cmd.hostId;
         const nextActive = wasActive ? nextHosts[0]?.id ?? null : st.activeHostId;
         if (nextActive) this.ctx.storage.set(KEY_ACTIVE_HOST, nextActive);
         else this.ctx.storage.delete(KEY_ACTIVE_HOST);
@@ -436,7 +458,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           this.resetRobotState(nextActive);
           this.connectActiveHost(true);
         }
-        return { ok: true };
+        return { ok: true, lastAdmin };
       }
       case "connect": {
         this.connectActiveHost(false);
@@ -554,6 +576,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       ...prev,
       activeHostId,
       activeConnectedUrl: null,
+      selfRole: null,
       lastError: null,
       rttMs: null,
       robots: [],
@@ -596,7 +619,10 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     const urls = buildCandidateWsUrls(host);
     const token = this.ctx.secrets?.get(secretKeyForHost(host.id)) ?? "";
-    this.ws.configure(urls, token, resetSession, { tlsPinnedSha256: host.tlsPinnedSha256 });
+    this.ws.configure(urls, token, resetSession, {
+      tlsPinnedSha256: host.tlsPinnedSha256,
+      deviceId: host.deviceId ?? st.deviceId,
+    });
     this.ws.start();
   }
 

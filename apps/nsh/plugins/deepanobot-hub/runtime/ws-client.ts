@@ -27,8 +27,9 @@ interface PendingRpc {
 }
 
 export interface PendingPairAuth {
-  readonly scheme: "pair-code-v1" | "claim-code-v1";
+  readonly scheme: "auto" | "pair-code-v1" | "claim-code-v1";
   readonly code: string;
+  readonly joinPin?: string;
   readonly deviceName?: string;
 }
 
@@ -104,6 +105,7 @@ export class DeepanoHubWsClient {
   private readonly rpcTimeoutMs: number;
   private readonly reconnectBaseMs: number;
 
+  private deviceId: string;
   private candidateUrls: string[] = [];
   private candidateIdx = 0;
   private token = "";
@@ -140,6 +142,7 @@ export class DeepanoHubWsClient {
   private dispatchScheduled = false;
 
   constructor(private readonly opts: DeepanoHubWsClientOptions) {
+    this.deviceId = opts.deviceId;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.teleopKeepaliveMs = opts.teleopKeepaliveMs ?? DEFAULT_TELEOP_KEEPALIVE_MS;
     this.appPingMs = opts.appPingMs ?? DEFAULT_APP_PING_MS;
@@ -180,6 +183,11 @@ export class DeepanoHubWsClient {
     this.token = token.trim();
   }
 
+  public setDeviceId(deviceId: string): void {
+    const clean = deviceId.trim();
+    if (clean) this.deviceId = clean;
+  }
+
   public setTlsPinnedSha256(sha256: string | undefined): void {
     this.tlsPinnedSha256 = normalizeSha256Hex(sha256);
   }
@@ -188,11 +196,16 @@ export class DeepanoHubWsClient {
     candidateUrls: readonly string[],
     token: string,
     resetSession = true,
-    opts?: { readonly tlsPinnedSha256?: string; readonly pendingPairAuth?: PendingPairAuth | null },
+    opts?: {
+      readonly tlsPinnedSha256?: string;
+      readonly pendingPairAuth?: PendingPairAuth | null;
+      readonly deviceId?: string;
+    },
   ): void {
     this.candidateUrls = [...candidateUrls];
     this.candidateIdx = 0;
     this.token = token.trim();
+    if (opts?.deviceId?.trim()) this.deviceId = opts.deviceId.trim();
     this.tlsPinnedSha256 = normalizeSha256Hex(opts?.tlsPinnedSha256);
     this.pendingPairAuth = opts?.pendingPairAuth ?? null;
     if (resetSession) {
@@ -471,6 +484,7 @@ export class DeepanoHubWsClient {
         lastErr = err instanceof Error ? err.message : String(err);
         if (
           handshakeState.sentPairAuth ||
+          lastErr.includes("join_pin_required") ||
           lastErr.includes("4401") ||
           lastErr.includes("4403") ||
           lastErr.includes("ERR_TLS_PIN_MISMATCH")
@@ -568,7 +582,7 @@ export class DeepanoHubWsClient {
       type: "hello",
       id: `h-${++this.seqCounter}`,
       proto_range: protoRange,
-      device_id: this.opts.deviceId,
+      device_id: this.deviceId,
       client_kind: "mobile",
       lane,
       capabilities: [],
@@ -581,17 +595,27 @@ export class DeepanoHubWsClient {
       if (lane === "ctrl" && this.pendingPairAuth) {
         const pair = this.pendingPairAuth;
         this.pendingPairAuth = null;
+        const resolvedScheme =
+          pair.scheme === "auto"
+            ? challenge.claimed === false
+              ? "claim-code-v1"
+              : "pair-code-v1"
+            : pair.scheme;
+        if (resolvedScheme === "claim-code-v1" && !/^\d{8}$/.test(pair.joinPin ?? "")) {
+          throw new Error("join_pin_required");
+        }
         if (handshakeState) handshakeState.sentPairAuth = true;
         hello.auth = {
-          scheme: pair.scheme,
+          scheme: resolvedScheme,
           code: pair.code,
+          ...(resolvedScheme === "claim-code-v1" && pair.joinPin ? { join_pin: pair.joinPin } : {}),
           ...(pair.deviceName ? { device_name: pair.deviceName.slice(0, 64) } : {}),
         };
       } else {
         const nonce = typeof challenge.nonce === "string" ? challenge.nonce : "";
         hello.auth = {
           scheme: "hmac-sha256-v1",
-          proof: computeWsHandshakeProof(this.token, nonce, this.opts.deviceId, lane, protoRange),
+          proof: computeWsHandshakeProof(this.token, nonce, this.deviceId, lane, protoRange),
         };
       }
     }

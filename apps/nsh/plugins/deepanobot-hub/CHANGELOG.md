@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.6] - 2026-12-19
+
+- 理解 A 持久 8 位主人密码与双端极简连接升级（零 Rust 宿主改动、零新增插件权限）：`contracts.ts` 裸非回环 IP 默认补全 `wss://<ip>:18443`，`HubHostProfile` 增按主机独立 `deviceId`，`pair_host` 支持 `mode: "auto"` 与 `joinPin`，新增 `selfRole`；`runtime/ws-client.ts` 与 `runtime/index.ts` 按 `challenge.claimed` 自动切换 `claim-code-v1` / `pair-code-v1`、每次重配独立轮换 `deviceId` 消除 `409`、`delete_host` 尽力调用 `hub.devices.revoke_self` 自注销并记录 `welcome.role`；`ui/SettingsView.tsx` 合并为单「连接」按钮（输 `000000` 或点「全新激活」展开 8 位主人密码输入框）、完善全中文报错并延后清空输入；`ui/StageCapsule.tsx` 未连接点击直达插件设置页；`ui/StageDrawer.tsx` S5 移除 `/cockpit` 按钮仅留「小嘀家网页管理台」二维码；同步 `contracts/` SSOT。
+
 ## [0.1.5] - 2026-12-19
 
 - 消费级配对体验升级（对齐方案 C，零 Rust 宿主改动、零新增插件权限）：精简 `ui/SettingsView.tsx`，默认仅展示小嘀地址、配对码/初始密码及「配对加入 / 首次绑定」双主按钮与中文指引，将备注名称、备用地址、TLS 指纹与手动令牌折叠至「高级选项」，并将所有服务端关闭码与错误映射为中文提示。

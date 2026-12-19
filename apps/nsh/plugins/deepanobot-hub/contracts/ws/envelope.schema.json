@@ -29,6 +29,7 @@
         "hub.snapshot",
         "hub.robots.create",
         "hub.tasks.create",
+        "hub.devices.revoke_self",
         "robot.estop",
         "robot.drive",
         "robot.express",
@@ -154,8 +155,19 @@
               "required": ["scheme", "code"],
               "additionalProperties": false,
               "properties": {
-                "scheme": { "type": "string", "enum": ["pair-code-v1", "claim-code-v1"] },
+                "scheme": { "type": "string", "const": "pair-code-v1" },
                 "code": { "type": "string", "pattern": "^[A-Za-z0-9-]{6,64}$" },
+                "device_name": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["scheme", "code", "join_pin"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "const": "claim-code-v1" },
+                "code": { "type": "string", "pattern": "^[A-Za-z0-9-]{6,64}$" },
+                "join_pin": { "type": "string", "pattern": "^[0-9]{8}$" },
                 "device_name": { "type": "string", "minLength": 1, "maxLength": 64 }
               }
             }

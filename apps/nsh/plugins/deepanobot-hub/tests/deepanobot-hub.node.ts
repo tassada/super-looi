@@ -676,6 +676,8 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
   });
 
   it("supports Phase A pair_host (pair-code-v1), welcome.issued_token persistence, TLS TOFU pinning, and ERR_TLS_PIN_MISMATCH stop", async () => {
+    assert.equal(normalizeHubWsUrl("192.168.3.44"), "wss://192.168.3.44:18443/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("127.0.0.1"), "ws://127.0.0.1:18100/ws/hub/v1");
     assert.equal(normalizeHubWsUrl("192.168.3.44:18443"), "wss://192.168.3.44:18443/ws/hub/v1");
     assert.equal(normalizeHubWsUrl("192.168.3.44:18100"), "ws://192.168.3.44:18100/ws/hub/v1");
 
@@ -845,6 +847,9 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
         /指纹格式无效/,
       );
       assert.equal(normalizeHubWsUrl("192.168.3.44:18443#frag"), "wss://192.168.3.44:18443/ws/hub/v1");
+      const firstDevId = harness.getState().hosts.find((h) => h.id === "h-tls")?.deviceId;
+      assert.ok(firstDevId && firstDevId.startsWith("mob-"));
+      assert.equal(harness.getState().selfRole === null || typeof harness.getState().selfRole === "string", true);
     } finally {
       await plugin.stop();
     }
