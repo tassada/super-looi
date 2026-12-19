@@ -15,6 +15,7 @@ import {
   isVoiceEstopText,
   normalizeHubWsUrl,
   normalizeSha256Hex,
+  parseHubFloorplanScene,
   type DeepanoHubCommand,
   type DeepanoHubState,
   type HubHostProfile,
@@ -796,11 +797,13 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     if (res.unchanged) return res;
     const grid = (res.grid && typeof res.grid === "object" ? (res.grid as Record<string, unknown>) : {}) as Record<string, unknown>;
     const rp = (res.robot_pose && typeof res.robot_pose === "object" ? (res.robot_pose as Record<string, unknown>) : {}) as Record<string, unknown>;
+    const parsedFloorplan = parseHubFloorplanScene(res.floorplan);
     this.ctx.setState((prev) => ({
       ...prev,
       mapSnapshot: {
         crc: String(res.crc32 ?? res.crc ?? ""),
         dataUri: typeof res.image_data_uri === "string" ? res.image_data_uri : prev.mapSnapshot?.dataUri ?? null,
+        floorplan: parsedFloorplan ?? (res.floorplan === null ? null : prev.mapSnapshot?.floorplan ?? null),
         width: Number(grid.width ?? 0),
         height: Number(grid.height ?? 0),
         resolutionM: Number(grid.resolution_m ?? 0.05) || 0.05,

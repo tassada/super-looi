@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deepano.com/schemas/deepano-ws/1.0/floorplan.schema.json",
+  "x-spdx-license": "Apache-2.0",
+  "title": "Deepano FloorplanScene v1 & Room Edit Rules",
+  "$defs": {
+    "point2d": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "polygon2d": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/point2d" },
+      "minItems": 3
+    },
+    "segment2d": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/point2d" },
+        { "$ref": "#/$defs/point2d" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "bounds_world": {
+      "type": "object",
+      "required": ["min_x", "min_y", "max_x", "max_y"],
+      "additionalProperties": false,
+      "properties": {
+        "min_x": { "type": "number" },
+        "min_y": { "type": "number" },
+        "max_x": { "type": "number" },
+        "max_y": { "type": "number" }
+      }
+    },
+    "floorplan_room": {
+      "type": "object",
+      "required": [
+        "room_id",
+        "name",
+        "auto_name",
+        "color_idx",
+        "area_m2",
+        "label_world",
+        "nav_world",
+        "poly"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "auto_name": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "icon": { "type": "string", "maxLength": 24 },
+        "color_idx": { "type": "integer", "minimum": 0, "maximum": 15 },
+        "area_m2": { "type": "number", "minimum": 0 },
+        "label_world": { "$ref": "#/$defs/point2d" },
+        "nav_world": { "$ref": "#/$defs/point2d" },
+        "poly": { "$ref": "#/$defs/polygon2d" }
+      }
+    },
+    "floorplan_scene": {
+      "type": "object",
+      "required": [
+        "version",
+        "map_uid",
+        "grid_digest",
+        "edit_rev",
+        "align_deg",
+        "bounds_world",
+        "outer_polys",
+        "island_polys",
+        "rooms",
+        "seams"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 },
+        "map_uid": { "type": "string", "maxLength": 64 },
+        "grid_digest": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "edit_rev": { "type": "integer", "minimum": 0 },
+        "align_deg": { "type": "number", "minimum": -45, "maximum": 45 },
+        "bounds_world": { "$ref": "#/$defs/bounds_world" },
+        "outer_polys": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/polygon2d" }
+        },
+        "island_polys": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/polygon2d" }
+        },
+        "rooms": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/floorplan_room" }
+        },
+        "seams": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/segment2d" }
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "verts": { "type": "integer", "minimum": 0 },
+            "ortho_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "room_count": { "type": "integer", "minimum": 0 },
+            "compute_ms": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "floorplan_edits": {
+      "type": "object",
+      "required": ["version", "merge_pairs", "split_cuts", "room_names"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 },
+        "merge_pairs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/segment2d" }
+        },
+        "split_cuts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/segment2d" }
+        },
+        "room_names": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": ["anchor", "name"],
+            "additionalProperties": false,
+            "properties": {
+              "anchor": { "$ref": "#/$defs/point2d" },
+              "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+              "icon": { "type": "string", "maxLength": 24 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

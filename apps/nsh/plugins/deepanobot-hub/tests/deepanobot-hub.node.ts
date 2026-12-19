@@ -15,12 +15,18 @@ import type {
   PluginWebSocketConnection,
 } from "../../../runtime/plugins/contracts.js";
 import {
+  computeFloorplanFit,
   computeSnapshotFitSize,
   deriveCompanionHttpUrl,
+  floorplanTapToWorld,
+  floorplanWorldToCanvas,
+  hitTestHubFloorplanRoom,
   isVoiceEstopText,
   normalizeHubWsUrl,
+  parseHubFloorplanScene,
   snapshotTapToWorld,
   type DeepanoHubState,
+  type HubFloorplanScene,
 } from "../contracts.js";
 import { computeMirroredFaceMicroTurn, type PersonTrackerFrameLike } from "../runtime/face-tracking.js";
 import { bytesToHex, computeWsHandshakeProof, hmacSha256Bytes } from "../runtime/hmac.js";
@@ -857,6 +863,56 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     } finally {
       await plugin.stop();
     }
+  });
+
+  it("round-trips Scheme C mobile floorplan canvas taps accurately across tilted align_deg and hit-tests rooms", () => {
+    const sampleScene: HubFloorplanScene = {
+      version: 1,
+      map_uid: "map-fp-1",
+      grid_digest: "0123456789abcdef",
+      edit_rev: 2,
+      align_deg: -31.0,
+      bounds_world: { min_x: -4, min_y: -3, max_x: 4, max_y: 3 },
+      outer_polys: [[[-3, -2], [3, -2], [3, 2], [-3, 2]]],
+      island_polys: [],
+      rooms: [
+        {
+          room_id: "rm_a",
+          name: "客厅",
+          auto_name: "房间 1",
+          color_idx: 0,
+          area_m2: 12.0,
+          label_world: [-1.5, 0],
+          nav_world: [-1.5, 0],
+          poly: [[-3, -2], [0, -2], [0, 2], [-3, 2]],
+        },
+        {
+          room_id: "rm_b",
+          name: "主卧",
+          auto_name: "房间 2",
+          color_idx: 1,
+          area_m2: 12.0,
+          label_world: [1.5, 0],
+          nav_world: [1.5, 0],
+          poly: [[0, -2], [3, -2], [3, 2], [0, 2]],
+        },
+      ],
+      seams: [[[0, -2], [0, 2]]],
+    };
+    assert.ok(parseHubFloorplanScene(sampleScene));
+    assert.equal(parseHubFloorplanScene({ version: 2 }), null);
+
+    const fit = computeFloorplanFit(sampleScene, 320, 240, 14)!;
+    assert.ok(fit && fit.scale > 0);
+    for (const [wx, wy] of [[-1.5, 0.25], [1.8, -0.9], [0.1, 1.2], [-2.2, -1.4]] as const) {
+      const cp = floorplanWorldToCanvas(wx, wy, fit);
+      const back = floorplanTapToWorld(sampleScene, cp.x, cp.y, 320, 240, 14);
+      assert.ok(back, "Expected valid round-trip world coordinate");
+      assert.ok(Math.hypot(back.x - wx, back.y - wy) <= 0.002, `Round-trip drift too large: ${JSON.stringify(back)} vs [${wx},${wy}]`);
+    }
+    assert.equal(hitTestHubFloorplanRoom(-1.5, 0.2, sampleScene)?.name, "客厅");
+    assert.equal(hitTestHubFloorplanRoom(1.5, 0.2, sampleScene)?.name, "主卧");
+    assert.equal(hitTestHubFloorplanRoom(5.0, 5.0, sampleScene), null);
   });
 
   it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {
