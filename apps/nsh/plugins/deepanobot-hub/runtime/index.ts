@@ -14,6 +14,7 @@ import {
   getActiveRobot,
   isVoiceEstopText,
   normalizeHubWsUrl,
+  normalizeSha256Hex,
   type DeepanoHubCommand,
   type DeepanoHubState,
   type HubHostProfile,
@@ -170,10 +171,19 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
             this.ctx.setState((prev) => ({ ...prev, bulkConnected }));
           },
           onWelcome: (msg) => {
+            const activeId = this.ctx.getState().activeHostId;
+            if (activeId && typeof msg.issued_token === "string" && msg.issued_token.trim()) {
+              const issued = msg.issued_token.trim();
+              this.ctx.secrets?.set(secretKeyForHost(activeId), issued);
+              this.ws?.setToken(issued);
+            }
             if (msg.snapshot && typeof msg.snapshot === "object") {
               this.applySnapshot(msg.snapshot as Record<string, unknown>);
             }
             void this.hydrateRobotAux();
+          },
+          onTlsPeerSha256: (sha256) => {
+            this.persistActiveHostTlsPin(sha256);
           },
           onEvent: (topic, data) => this.handleHubEvent(topic, data),
         })
@@ -314,11 +324,17 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         if (!norm) throw new Error("请输入有效的 ws:// Hub 地址");
         const fallbacks = (cmd.fallbackWsUrls ?? []).map(normalizeHubWsUrl).filter((u) => Boolean(u) && u !== norm);
         const id = cmd.id && cmd.id.trim() ? cmd.id.trim() : makeShortId("hub");
+        const existing = st.hosts.find((h) => h.id === id);
+        const pin =
+          cmd.tlsPinnedSha256 !== undefined
+            ? normalizeSha256Hex(cmd.tlsPinnedSha256)
+            : existing?.tlsPinnedSha256;
         const profile: HubHostProfile = {
           id,
           label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "Deepano Hub",
           primaryWsUrl: norm,
           fallbackWsUrls: fallbacks,
+          ...(pin ? { tlsPinnedSha256: pin } : {}),
         };
         const nextHosts = [...st.hosts.filter((h) => h.id !== id), profile];
         this.ctx.storage.set(KEY_HOSTS, nextHosts);
@@ -335,6 +351,62 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           await this.switchActiveHost(id);
         }
         return { ok: true, host: profile };
+      }
+      case "pair_host": {
+        const norm = normalizeHubWsUrl(cmd.primaryWsUrl);
+        if (!norm) throw new Error("请输入有效的 Hub 地址");
+        const cleanCode = cmd.code.trim().replace(/[\s-]+/g, "");
+        if (!/^[A-Za-z0-9]{6,64}$/.test(cleanCode)) {
+          throw new Error("请输入 6–64 位配对码或初始绑定码");
+        }
+        const fallbacks = (cmd.fallbackWsUrls ?? []).map(normalizeHubWsUrl).filter((u) => Boolean(u) && u !== norm);
+        const id = cmd.id && cmd.id.trim() ? cmd.id.trim() : makeShortId("hub");
+        const existing = st.hosts.find((h) => h.id === id);
+        const pin =
+          cmd.tlsPinnedSha256 !== undefined
+            ? normalizeSha256Hex(cmd.tlsPinnedSha256)
+            : existing?.tlsPinnedSha256;
+        const profile: HubHostProfile = {
+          id,
+          label: cmd.label.trim() || norm.replace(/^wss?:\/\//, "").split("/")[0] || "Deepano Hub",
+          primaryWsUrl: norm,
+          fallbackWsUrls: fallbacks,
+          ...(pin ? { tlsPinnedSha256: pin } : {}),
+        };
+        const nextHosts = [...st.hosts.filter((h) => h.id !== id), profile];
+        this.ctx.storage.set(KEY_HOSTS, nextHosts);
+        const shouldActivate = cmd.activate !== false || !st.activeHostId || st.activeHostId === id;
+        const nextActive = shouldActivate ? id : st.activeHostId;
+        if (nextActive) this.ctx.storage.set(KEY_ACTIVE_HOST, nextActive);
+        this.ctx.setState((prev) => ({ ...prev, hosts: nextHosts, activeHostId: nextActive }));
+        if (shouldActivate && this.ws) {
+          await this.ws.stop();
+          this.resetRobotState(id);
+          const urls = buildCandidateWsUrls(profile);
+          this.ws.configure(urls, "", true, {
+            tlsPinnedSha256: profile.tlsPinnedSha256,
+            pendingPairAuth: {
+              scheme: cmd.mode === "claim" ? "claim-code-v1" : "pair-code-v1",
+              code: cleanCode,
+              deviceName: profile.label,
+            },
+          });
+          this.ws.start();
+        }
+        return { ok: true, host: profile };
+      }
+      case "clear_tls_pin": {
+        const nextHosts = st.hosts.map((h) => {
+          if (h.id !== cmd.hostId) return h;
+          const { tlsPinnedSha256: _drop, ...rest } = h;
+          return rest;
+        });
+        this.ctx.storage.set(KEY_HOSTS, nextHosts);
+        this.ctx.setState((prev) => ({ ...prev, hosts: nextHosts }));
+        if (st.activeHostId === cmd.hostId) {
+          this.ws?.setTlsPinnedSha256(undefined);
+        }
+        return { ok: true };
       }
       case "select_host": {
         if (!st.hosts.some((h) => h.id === cmd.hostId)) throw new Error("主机配置不存在");
@@ -488,6 +560,23 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }));
   }
 
+  private persistActiveHostTlsPin(rawSha256: string): void {
+    const pin = normalizeSha256Hex(rawSha256);
+    if (!pin) return;
+    const st = this.ctx.getState();
+    const activeId = st.activeHostId;
+    if (!activeId) return;
+    let changed = false;
+    const nextHosts = st.hosts.map((h) => {
+      if (h.id !== activeId || h.tlsPinnedSha256 === pin) return h;
+      changed = true;
+      return { ...h, tlsPinnedSha256: pin };
+    });
+    if (!changed) return;
+    this.ctx.storage.set(KEY_HOSTS, nextHosts);
+    this.ctx.setState((prev) => ({ ...prev, hosts: nextHosts }));
+  }
+
   private connectActiveHost(resetSession: boolean): void {
     if (!this.ws) return;
     const st = this.ctx.getState();
@@ -499,7 +588,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     const urls = buildCandidateWsUrls(host);
     const token = this.ctx.secrets?.get(secretKeyForHost(host.id)) ?? "";
-    this.ws.configure(urls, token, resetSession);
+    this.ws.configure(urls, token, resetSession, { tlsPinnedSha256: host.tlsPinnedSha256 });
     this.ws.start();
   }
 

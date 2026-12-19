@@ -675,6 +675,155 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     }
   });
 
+  it("supports Phase A pair_host (pair-code-v1), welcome.issued_token persistence, TLS TOFU pinning, and ERR_TLS_PIN_MISMATCH stop", async () => {
+    assert.equal(normalizeHubWsUrl("192.168.3.44:18443"), "wss://192.168.3.44:18443/ws/hub/v1");
+    assert.equal(normalizeHubWsUrl("192.168.3.44:18100"), "ws://192.168.3.44:18100/ws/hub/v1");
+
+    const PEER_PIN = "a".repeat(64);
+    const ISSUED_TOKEN = "issued-device-secret-token-xyz-123456";
+    let rejectPinMismatch = false;
+    const connectCalls: Array<{ url: string; options?: { tlsPinnedSha256?: string; tlsTofu?: boolean } }> = [];
+    const seenHellos: Array<Record<string, unknown>> = [];
+
+    const network: PluginNetworkCapability = {
+      async connectWebSocket(url, options) {
+        connectCalls.push({ url, options: options ? { tlsPinnedSha256: options.tlsPinnedSha256, tlsTofu: options.tlsTofu } : undefined });
+        if (rejectPinMismatch) {
+          throw new Error("ERR_TLS_PIN_MISMATCH: peer fingerprint changed");
+        }
+        const queue: Array<string | null> = [
+          JSON.stringify({
+            v: "1.0",
+            type: "challenge",
+            proto_ver: 1,
+            hub_id: "hub-p",
+            epoch: "ep-pair",
+            nonce: "0123456789abcdef0123456789abcdef",
+            auth_required: true,
+            schemes: ["hmac-sha256-v1", "pair-code-v1", "claim-code-v1"],
+            deadline_ms: 3000,
+          }),
+        ];
+        let waiter: ((v: string | null) => void) | null = null;
+        let closeCode: number | null = null;
+        let closeReason: string | null = null;
+        const push = (item: string | null) => {
+          if (waiter) {
+            const w = waiter;
+            waiter = null;
+            w(item);
+          } else {
+            queue.push(item);
+          }
+        };
+        return {
+          get closeCode() { return closeCode; },
+          get closeReason() { return closeReason; },
+          tlsPeerSha256: PEER_PIN,
+          async write(data) {
+            const msg = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as Record<string, unknown>;
+            if (msg.type === "hello") {
+              seenHellos.push(msg);
+              const auth = msg.auth as Record<string, unknown>;
+              if (auth?.scheme === "pair-code-v1" && auth.code === "87654321") {
+                push(JSON.stringify({
+                  v: "1.0",
+                  type: "welcome",
+                  id: msg.id,
+                  session_id: "s-1",
+                  scoped_client_id: `hub:hub-p:mobile:${String(msg.device_id)}`,
+                  epoch: "ep-pair",
+                  last_seq: 1,
+                  protocol: "1.0.0",
+                  role: "member",
+                  issued_token: ISSUED_TOKEN,
+                  cert_sha256: PEER_PIN,
+                }));
+              } else if (auth?.scheme === "hmac-sha256-v1") {
+                const expected = computeWsHandshakeProof(
+                  ISSUED_TOKEN,
+                  "0123456789abcdef0123456789abcdef",
+                  String(msg.device_id),
+                  String(msg.lane),
+                  String(msg.proto_range),
+                );
+                if (auth.proof === expected) {
+                  push(JSON.stringify({
+                    v: "1.0",
+                    type: "welcome",
+                    id: msg.id,
+                    session_id: "s-2",
+                    scoped_client_id: `hub:hub-p:mobile:${String(msg.device_id)}`,
+                    epoch: "ep-pair",
+                    last_seq: 1,
+                    protocol: "1.0.0",
+                    role: "member",
+                  }));
+                } else {
+                  closeCode = 4401;
+                  closeReason = "invalid_proof";
+                  push(null);
+                }
+              } else {
+                closeCode = 4401;
+                closeReason = "invalid_pair_code";
+                push(null);
+              }
+            }
+          },
+          read() {
+            if (queue.length > 0) return Promise.resolve(queue.shift()!);
+            return new Promise((r) => { waiter = r; });
+          },
+          async close(code, reason) {
+            closeCode = code ?? 1000;
+            closeReason = reason ?? null;
+            push(null);
+          },
+        };
+      },
+    };
+
+    const harness = createHarness(network);
+    const plugin = new DeepanoHubPlugin(harness.ctx, { reconnectBaseMs: 20 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "pair_host",
+        id: "h-tls",
+        mode: "pair",
+        code: "8765-4321",
+        label: "TLS Hub",
+        primaryWsUrl: "192.168.3.44:18443",
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      assert.equal(connectCalls[0]?.url, "wss://192.168.3.44:18443/ws/hub/v1?lane=ctrl");
+      assert.deepEqual(connectCalls[0]?.options, { tlsPinnedSha256: undefined, tlsTofu: true });
+      assert.equal((seenHellos[0]?.auth as { scheme?: string })?.scheme, "pair-code-v1");
+      assert.equal(harness.getState().hosts.find((h) => h.id === "h-tls")?.tlsPinnedSha256, PEER_PIN);
+
+      await plugin.handleCommand({ type: "disconnect" });
+      await plugin.handleCommand({ type: "connect" });
+      await waitFor(() => seenHellos.length >= 2 && harness.getState().connectionState === "connected");
+      assert.deepEqual(connectCalls[1]?.options, { tlsPinnedSha256: PEER_PIN, tlsTofu: false });
+      assert.equal((seenHellos[1]?.auth as { scheme?: string })?.scheme, "hmac-sha256-v1");
+
+      rejectPinMismatch = true;
+      await plugin.handleCommand({ type: "disconnect" });
+      await plugin.handleCommand({ type: "connect" });
+      await waitFor(() => harness.getState().connectionState === "error");
+      assert.match(harness.getState().lastError ?? "", /ERR_TLS_PIN_MISMATCH/);
+      const callsAtError = connectCalls.length;
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(connectCalls.length, callsAtError);
+
+      await plugin.handleCommand({ type: "clear_tls_pin", hostId: "h-tls" });
+      assert.equal(harness.getState().hosts.find((h) => h.id === "h-tls")?.tlsPinnedSha256, undefined);
+    } finally {
+      await plugin.stop();
+    }
+  });
+
   it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {
     const uiDir = path.join(PLUGIN_ROOT, "ui");
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u;

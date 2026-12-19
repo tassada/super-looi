@@ -108,6 +108,7 @@
         "epoch": { "type": "string", "minLength": 1, "maxLength": 128 },
         "nonce": { "type": "string", "minLength": 16, "maxLength": 128 },
         "auth_required": { "type": "boolean" },
+        "claimed": { "type": "boolean" },
         "schemes": { "type": "array", "items": { "type": "string" } },
         "deadline_ms": { "type": "integer", "minimum": 500, "maximum": 30000 }
       },
@@ -138,13 +139,27 @@
           }
         },
         "auth": {
-          "type": "object",
-          "required": ["scheme", "proof"],
-          "additionalProperties": false,
-          "properties": {
-            "scheme": { "type": "string", "enum": ["hmac-sha256-v1"] },
-            "proof": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
-          }
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["scheme", "proof"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "const": "hmac-sha256-v1" },
+                "proof": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["scheme", "code"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "enum": ["pair-code-v1", "claim-code-v1"] },
+                "code": { "type": "string", "pattern": "^[A-Za-z0-9-]{6,64}$" },
+                "device_name": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          ]
         }
       }
     },
@@ -165,6 +180,8 @@
         "capabilities": { "type": "array", "items": { "type": "string" } },
         "deprecated": { "type": "array", "items": { "type": "string" } },
         "resumed": { "type": "boolean" },
+        "issued_token": { "type": "string", "minLength": 16, "maxLength": 512 },
+        "cert_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "limits": {
           "type": "object",
           "required": ["max_frame_bytes", "heartbeat_ms", "deadman_ms"],

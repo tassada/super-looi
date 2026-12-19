@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.4] - 2026-12-19
+
+- 接入 Phase A 无云配对与 TLS TOFU/Pin（零 Rust 宿主改动、零新增插件权限，全复用既有 `network.websocket` 与 `storage.secrets`）：`contracts.ts` 为 `HubHostProfile` 增加 `tlsPinnedSha256`、新增 `pair_host` / `clear_tls_pin` 命令与 `normalizeSha256Hex`，`normalizeHubWsUrl` 对省略协议的 `:18443` 默认补全 `wss://`；`runtime/ws-client.ts` 与 `runtime/index.ts` 支持经 `wss://` 首次 `tlsTofu: true` 持久化 `tlsPeerSha256`（后续严格 `tlsPinnedSha256` 校验，遇 `ERR_TLS_PIN_MISMATCH` 立即停连），支持 `pair-code-v1` / `claim-code-v1` 一次性握手并将 `welcome.issued_token` 写入 `ctx.secrets` 后自动切换为 `hmac-sha256-v1`；`ui/SettingsView.tsx` 新增配对码/首次绑定入口与证书指纹展示/重置按钮；同步上游 `contracts/` SSOT（`edf293f`）。
+
 ## [0.1.3] - 2026-12-19
 
 - Round-2 独立盲审收口：`runtime/ws-client.ts` `stopTeleop` 仅在活跃遥操向量存在（`prev !== null`）时补发零速帧，根除 `lease.preempted` 触发 `SteplessWheel.onRelease()` 后反向补发零速帧并覆写抢占提示的问题；`runtime/index.ts` `control_looi_body` 拦截改用受限 `ttlMs`（`100–500 ms`）单脉冲 `sendDrivePulse` 替代无期限 `12 Hz` 定时器；同步上游 `contracts/` SSOT（`stream` 新增 `confirm_interrupt_task`）。注：自 `d984fd5` 移除 `ai-tools.ts` 中 `@earendil-works/pi-schema` `compile()` 调用后，打包器 tree-shake 了 `~40 KB` 编译器运行时，因此 `.nshpkg` 体积由 `0.1.2` 的 `155,167 B` 缩减至 `~114 KB`，本次升版至 `0.1.3` 以保证版本与产物哈希一一对应。

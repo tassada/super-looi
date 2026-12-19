@@ -9,6 +9,8 @@ export function DeepanoSettingsView(props: {
   const labelDraft = signal("");
   const urlDraft = signal("");
   const fallbackDraft = signal("");
+  const pairCodeDraft = signal("");
+  const pinDraft = signal("");
   const tokenDraft = signal("");
   const localErr = signal("");
 
@@ -25,6 +27,40 @@ export function DeepanoSettingsView(props: {
     if (s.connectionState === "connecting") return "连接中...";
     if (s.connectionState === "error") return `连接异常：${s.lastError ?? ""}`;
     return s.hosts.length > 0 ? "已断开" : "未配对";
+  };
+
+  const handlePair = (mode: "pair" | "claim") => {
+    const url = urlDraft().trim();
+    const code = pairCodeDraft().trim();
+    if (!url) {
+      localErr.set("请输入 Hub 地址（推荐 wss://IP:18443）");
+      return;
+    }
+    if (!code) {
+      localErr.set(mode === "claim" ? "请输入 8 位初始绑定码" : "请输入 8 位配对码");
+      return;
+    }
+    localErr.set("");
+    pairCodeDraft.set("");
+    const fallbacks = fallbackDraft()
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    void props.ctx
+      .sendCommand({
+        type: "pair_host",
+        mode,
+        code,
+        label: labelDraft().trim(),
+        primaryWsUrl: url,
+        fallbackWsUrls: fallbacks,
+        tlsPinnedSha256: pinDraft().trim() || undefined,
+        activate: true,
+      })
+      .then(() => {
+        props.ctx.notify(mode === "claim" ? "已发起首次绑定" : "已发起配对连接");
+      })
+      .catch((err) => localErr.set(err instanceof Error ? err.message : String(err)));
   };
 
   const handleSave = () => {
@@ -68,21 +104,39 @@ export function DeepanoSettingsView(props: {
             placeholder="例如：客厅 X5 Hub"
           />
           <TextField
-            label="主地址（推荐局域网 IPv4 ws://）"
+            label="主地址（推荐 wss://IP:18443 或 ws://IP:18100）"
             value={urlDraft()}
             onChange={(v) => urlDraft.set(v)}
-            placeholder="ws://192.168.2.37:18100/ws/hub/v1"
+            placeholder="wss://192.168.3.44:18443/ws/hub/v1"
             mono
           />
+          <TextField
+            label="配对码 / 首次绑定码（推荐）"
+            value={pairCodeDraft()}
+            onChange={(v) => pairCodeDraft.set(v)}
+            placeholder="8 位一次性数字码"
+            mono
+          />
+          <TextField
+            label="TLS SHA-256 指纹（可选，留空首次信任 TOFU）"
+            value={pinDraft()}
+            onChange={(v) => pinDraft.set(v)}
+            placeholder="64 位十六进制指纹"
+            mono
+          />
+          <View class="flex-row gap-2">
+            <ActionButton label="配对连接" kind="primary" compact busy={busy()} onPress={() => handlePair("pair")} />
+            <ActionButton label="首次绑定" compact busy={busy()} onPress={() => handlePair("claim")} />
+          </View>
           <TextField
             label="备用地址（逗号分隔，可填 .local）"
             value={fallbackDraft()}
             onChange={(v) => fallbackDraft.set(v)}
-            placeholder="ws://x5-1.local:18100/ws/hub/v1"
+            placeholder="wss://x5-1.local:18443/ws/hub/v1"
             mono
           />
           <TextField
-            label="HUB_API_TOKEN（存入系统密钥库）"
+            label="手动令牌（工程兜底，存入系统密钥库）"
             value={tokenDraft()}
             onChange={(v) => tokenDraft.set(v)}
             placeholder="留空则保持不变或免密回环"
@@ -94,7 +148,7 @@ export function DeepanoSettingsView(props: {
             <Text class="text-destructive text-xs">{localErr()}</Text>
           </If>
           <View class="flex-row gap-2">
-            <ActionButton label="保存并连接" kind="primary" compact busy={busy()} onPress={handleSave} />
+            <ActionButton label="保存并连接" compact busy={busy()} onPress={handleSave} />
             <ActionButton
               label="重连"
               compact
@@ -141,6 +195,11 @@ export function DeepanoSettingsView(props: {
                     <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
                       {h().primaryWsUrl}
                     </Text>
+                    <If when={Boolean(h().tlsPinnedSha256)}>
+                      <Text class="text-muted-foreground text-xs font-mono" style={{ numberOfLines: 1 }}>
+                        {`TLS Pin: ${(h().tlsPinnedSha256 ?? "").slice(0, 16)}...`}
+                      </Text>
+                    </If>
                     <View class="flex-row gap-1.5">
                       <ActionButton
                         label={h().id === st().activeHostId ? "当前使用" : "切换"}
@@ -149,6 +208,19 @@ export function DeepanoSettingsView(props: {
                         disabled={busy() || h().id === st().activeHostId}
                         onPress={() => void props.ctx.sendCommand({ type: "select_host", hostId: h().id })}
                       />
+                      <If when={Boolean(h().tlsPinnedSha256)}>
+                        <ActionButton
+                          label="重置指纹"
+                          compact
+                          kind="quiet"
+                          disabled={busy()}
+                          onPress={() =>
+                            void props.ctx
+                              .sendCommand({ type: "clear_tls_pin", hostId: h().id })
+                              .then(() => props.ctx.notify("已清除保存的 TLS 指纹"))
+                          }
+                        />
+                      </If>
                       <ActionButton
                         label="删除"
                         compact

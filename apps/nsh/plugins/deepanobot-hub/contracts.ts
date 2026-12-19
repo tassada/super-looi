@@ -2,7 +2,7 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.3";
+export const DEEPANOBOT_HUB_VERSION = "0.1.4";
 
 export type HubConnectionState =
   | "unpaired"
@@ -22,6 +22,7 @@ export interface HubHostProfile {
   readonly label: string;
   readonly primaryWsUrl: string;
   readonly fallbackWsUrls: readonly string[];
+  readonly tlsPinnedSha256?: string;
 }
 
 export interface HubRobotSummary {
@@ -113,8 +114,21 @@ export type DeepanoHubCommand =
       readonly fallbackWsUrls?: readonly string[];
       readonly token?: string;
       readonly clearToken?: boolean;
+      readonly tlsPinnedSha256?: string;
       readonly activate?: boolean;
     }
+  | {
+      readonly type: "pair_host";
+      readonly id?: string;
+      readonly mode: "pair" | "claim";
+      readonly code: string;
+      readonly label: string;
+      readonly primaryWsUrl: string;
+      readonly fallbackWsUrls?: readonly string[];
+      readonly tlsPinnedSha256?: string;
+      readonly activate?: boolean;
+    }
+  | { readonly type: "clear_tls_pin"; readonly hostId: string }
   | { readonly type: "select_host"; readonly hostId: string }
   | { readonly type: "delete_host"; readonly hostId: string }
   | { readonly type: "connect" }
@@ -143,6 +157,11 @@ export function isVoiceEstopText(text: string): boolean {
   return VOICE_ESTOP_RE.test(clean) || VOICE_ESTOP_EXACT_RE.test(clean);
 }
 
+export function normalizeSha256Hex(raw: string | undefined | null): string | undefined {
+  const clean = String(raw ?? "").trim().replace(/:/g, "").toLowerCase();
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : undefined;
+}
+
 /** Normalize a user-entered Hub host/URL into a clean `ws://host:port/ws/hub/v1` without query params. */
 export function normalizeHubWsUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -152,7 +171,8 @@ export function normalizeHubWsUrl(raw: string): string {
     if (/^https?:\/\//i.test(candidate)) {
       candidate = candidate.replace(/^http/i, "ws");
     } else {
-      candidate = `ws://${candidate}`;
+      const hostPart = (candidate.split("/")[0] ?? "").split("?")[0] ?? "";
+      candidate = /:18443$/i.test(hostPart) ? `wss://${candidate}` : `ws://${candidate}`;
     }
   }
   const withoutHash = candidate.split("#")[0] ?? "";

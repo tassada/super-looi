@@ -10,7 +10,7 @@ import type {
   PluginNetworkCapability,
   PluginWebSocketConnection,
 } from "../../../runtime/plugins/contracts.js";
-import { withWsLane, type HubConnectionState } from "../contracts.js";
+import { normalizeSha256Hex, withWsLane, type HubConnectionState } from "../contracts.js";
 import { computeWsHandshakeProof } from "./hmac.js";
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
@@ -24,6 +24,12 @@ interface PendingRpc {
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
+}
+
+export interface PendingPairAuth {
+  readonly scheme: "pair-code-v1" | "claim-code-v1";
+  readonly code: string;
+  readonly deviceName?: string;
 }
 
 export interface DeepanoHubWsClientOptions {
@@ -40,12 +46,14 @@ export interface DeepanoHubWsClientOptions {
   readonly onBulkChange: (connected: boolean) => void;
   readonly onWelcome: (msg: Record<string, unknown>) => void;
   readonly onEvent: (topic: string, data: Record<string, unknown>, raw: Record<string, unknown>) => void;
+  readonly onTlsPeerSha256?: (sha256: string) => void;
 }
 
 function connectWithTimeout(
   network: PluginNetworkCapability,
   url: string,
   timeoutMs: number,
+  tlsPinnedSha256?: string,
 ): Promise<PluginWebSocketConnection> {
   return new Promise<PluginWebSocketConnection>((resolve, reject) => {
     let settled = false;
@@ -55,8 +63,15 @@ function connectWithTimeout(
         reject(new Error(`WS connect timeout (${timeoutMs}ms): ${url}`));
       }
     }, timeoutMs);
+    const isWss = url.toLowerCase().startsWith("wss://");
+    const wsOpts = isWss
+      ? {
+          ...(tlsPinnedSha256 ? { tlsPinnedSha256 } : {}),
+          tlsTofu: !tlsPinnedSha256,
+        }
+      : undefined;
     network
-      .connectWebSocket(url)
+      .connectWebSocket(url, wsOpts)
       .then((conn) => {
         if (settled) {
           void conn.close(1000, "late_connect").catch(() => {});
@@ -92,6 +107,8 @@ export class DeepanoHubWsClient {
   private candidateUrls: string[] = [];
   private candidateIdx = 0;
   private token = "";
+  private tlsPinnedSha256: string | undefined;
+  private pendingPairAuth: PendingPairAuth | null = null;
   private activeUrl: string | null = null;
   private foreground = true;
   private stopped = true;
@@ -159,10 +176,25 @@ export class DeepanoHubWsClient {
     return this.bulkWs !== null && this.bulkAuthed;
   }
 
-  public configure(candidateUrls: readonly string[], token: string, resetSession = true): void {
+  public setToken(token: string): void {
+    this.token = token.trim();
+  }
+
+  public setTlsPinnedSha256(sha256: string | undefined): void {
+    this.tlsPinnedSha256 = normalizeSha256Hex(sha256);
+  }
+
+  public configure(
+    candidateUrls: readonly string[],
+    token: string,
+    resetSession = true,
+    opts?: { readonly tlsPinnedSha256?: string; readonly pendingPairAuth?: PendingPairAuth | null },
+  ): void {
     this.candidateUrls = [...candidateUrls];
     this.candidateIdx = 0;
     this.token = token.trim();
+    this.tlsPinnedSha256 = normalizeSha256Hex(opts?.tlsPinnedSha256);
+    this.pendingPairAuth = opts?.pendingPairAuth ?? null;
     if (resetSession) {
       this.epoch = null;
       this.scopedClientId = null;
@@ -386,16 +418,30 @@ export class DeepanoHubWsClient {
       const laneUrl = withWsLane(baseUrl, "ctrl");
       let conn: PluginWebSocketConnection | null = null;
       let promoted = false;
+      const usedPairAuth = this.pendingPairAuth !== null;
       try {
-        conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs);
+        conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs, this.tlsPinnedSha256);
         if (this.stopped || !this.foreground || gen !== this.generation) {
           void conn.close(1000, "stale").catch(() => {});
           return;
         }
-        const welcome = await this.performHandshake(conn, "ctrl", true);
+        const welcome = await this.performHandshake(conn, "ctrl", !usedPairAuth);
         if (this.stopped || !this.foreground || gen !== this.generation) {
           void conn.close(1000, "stale").catch(() => {});
           return;
+        }
+        if (typeof welcome.issued_token === "string" && welcome.issued_token.trim()) {
+          this.token = welcome.issued_token.trim();
+          this.pendingPairAuth = null;
+        }
+        if (laneUrl.toLowerCase().startsWith("wss://") && !this.tlsPinnedSha256) {
+          const observedPin =
+            normalizeSha256Hex(conn.tlsPeerSha256) ??
+            normalizeSha256Hex(typeof welcome.cert_sha256 === "string" ? welcome.cert_sha256 : undefined);
+          if (observedPin) {
+            this.tlsPinnedSha256 = observedPin;
+            this.opts.onTlsPeerSha256?.(observedPin);
+          }
         }
         this.candidateIdx = (this.candidateIdx + tried) % this.candidateUrls.length;
         this.activeUrl = baseUrl;
@@ -419,7 +465,12 @@ export class DeepanoHubWsClient {
           void conn.close(1000, "handshake_failed").catch(() => {});
         }
         lastErr = err instanceof Error ? err.message : String(err);
-        if (lastErr.includes("4401") || lastErr.includes("4403")) {
+        if (
+          usedPairAuth ||
+          lastErr.includes("4401") ||
+          lastErr.includes("4403") ||
+          lastErr.includes("ERR_TLS_PIN_MISMATCH")
+        ) {
           this.stopped = true;
           this.opts.onConnectionChange("error", { url: null, error: lastErr });
           return;
@@ -448,7 +499,7 @@ export class DeepanoHubWsClient {
     const laneUrl = withWsLane(this.activeUrl, "bulk");
     const gen = this.generation;
     this.bulkConnecting = (async () => {
-      const conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs);
+      const conn = await connectWithTimeout(this.opts.network, laneUrl, this.connectTimeoutMs, this.tlsPinnedSha256);
       try {
         await this.performHandshake(conn, "bulk", false);
       } catch (err) {
@@ -521,11 +572,21 @@ export class DeepanoHubWsClient {
         : {}),
     };
     if (challenge.auth_required) {
-      const nonce = typeof challenge.nonce === "string" ? challenge.nonce : "";
-      hello.auth = {
-        scheme: "hmac-sha256-v1",
-        proof: computeWsHandshakeProof(this.token, nonce, this.opts.deviceId, lane, protoRange),
-      };
+      if (lane === "ctrl" && this.pendingPairAuth) {
+        const pair = this.pendingPairAuth;
+        this.pendingPairAuth = null;
+        hello.auth = {
+          scheme: pair.scheme,
+          code: pair.code,
+          ...(pair.deviceName ? { device_name: pair.deviceName.slice(0, 64) } : {}),
+        };
+      } else {
+        const nonce = typeof challenge.nonce === "string" ? challenge.nonce : "";
+        hello.auth = {
+          scheme: "hmac-sha256-v1",
+          proof: computeWsHandshakeProof(this.token, nonce, this.opts.deviceId, lane, protoRange),
+        };
+      }
     }
     await conn.write(JSON.stringify(hello));
     const welcome = await readWithTimeout("welcome");
