@@ -9,7 +9,9 @@ import {
   getActiveFloorLabel,
   getActiveRobot,
   hitTestHubFloorplanRoom,
+  layoutStageRoomBadges,
   snapshotTapToWorld,
+  STAGE_FLOORPLAN_PAD,
   type DeepanoHubCommand,
   type DeepanoHubState,
   type FloorplanCanvasFit,
@@ -55,7 +57,7 @@ function drawSchemeCFloorplan(
   cx.fillStyle = token("stage-bg");
   cx.fillRect(0, 0, width, height);
 
-  const fit = computeFloorplanFit(scene, width, height, 14);
+  const fit = computeFloorplanFit(scene, width, height, STAGE_FLOORPLAN_PAD);
   if (!fit) return;
 
   // 1. Clip interior to sharp outer shell minus structural islands
@@ -119,25 +121,22 @@ function drawSchemeCFloorplan(
   cx.stroke();
   cx.restore();
 
-  // 3. Compact room labels inside each zone
+  // 3. Collision-avoiding room labels inside each zone (zero NSH `measureText` dependency)
   cx.save();
   cx.font = "600 9px sans-serif";
   cx.textAlign = "center";
   cx.textBaseline = "middle";
-  for (const rm of scene.rooms) {
-    const sp = floorplanWorldToCanvas(rm.label_world[0], rm.label_world[1], fit);
-    const label = `${rm.name} · ${rm.area_m2.toFixed(0)}m²`;
-    const bw = Math.max(38, Math.min(96, label.length * 6.4 + 10));
-    const bh = 15;
+  const badges = layoutStageRoomBadges(scene.rooms, fit);
+  for (const b of badges) {
     cx.fillStyle = token("stage-panel");
     cx.strokeStyle = token("stage-pill-border");
     cx.lineWidth = 1;
     cx.beginPath();
-    cx.rect(sp.x - bw * 0.5, sp.y - bh * 0.5, bw, bh);
+    cx.rect(b.cx - b.bw * 0.5, b.cy - b.bh * 0.5, b.bw, b.bh);
     cx.fill();
     cx.stroke();
     cx.fillStyle = token("stage-fg");
-    cx.fillText(label, sp.x, sp.y + 0.5, bw - 4);
+    cx.fillText(b.label, b.cx, b.cy + 0.5, b.bw - 4);
   }
   cx.restore();
 
@@ -198,10 +197,12 @@ export function DeepanoStageCanvas(props: {
   ctx: PluginViewContext<DeepanoHubState, DeepanoHubCommand>;
 }) {
   const viewMode = signal<"floorplan" | "raw">("floorplan");
+  const stageSize = signal<{ readonly width: number; readonly height: number }>({ width: 0, height: 0 });
   const st = () => props.ctx.state();
   const snap = () => st().mapSnapshot;
   const hasFloorplan = () => Boolean(snap()?.floorplan && snap()!.floorplan!.outer_polys.length > 0);
-  const useFloorplan = () => viewMode() === "floorplan" && hasFloorplan();
+  const hasRaw = () => Boolean(snap()?.dataUri);
+  const useFloorplan = () => (viewMode() === "floorplan" || !hasRaw()) && hasFloorplan();
   const fitSize = () => {
     const s = snap();
     return s ? computeSnapshotFitSize(s.width, s.height, 260, 220) : { width: 260, height: 220 };
@@ -210,8 +211,6 @@ export function DeepanoStageCanvas(props: {
   let grantPageY = 0;
   let grantLocalX = 0;
   let grantLocalY = 0;
-  let canvasWidth = 260;
-  let canvasHeight = 220;
 
   return (
     <View class="flex-1 min-w-0 min-h-0 rounded-2xl bg-stage-panel border border-stage-pill-border overflow-hidden p-2 gap-2">
@@ -220,7 +219,7 @@ export function DeepanoStageCanvas(props: {
           {`${getActiveFloorLabel(st())} · ${useFloorplan() ? "户型" : "栅格"} · 轻点去哪`}
         </Text>
         <View class="flex-row items-center gap-1.5">
-          <If when={hasFloorplan()}>
+          <If when={hasFloorplan() && hasRaw()}>
             <Button
               testID="deepano-canvas-mode-toggle"
               onPress={() => viewMode.set(viewMode() === "floorplan" ? "raw" : "floorplan")}
@@ -302,6 +301,12 @@ export function DeepanoStageCanvas(props: {
           <View
             testID="deepano-canvas-floorplan-tap"
             class="w-full h-full"
+            onLayout={(e) => {
+              const { width, height } = e.bounds.size;
+              if (width > 0 && height > 0) {
+                stageSize.set({ width, height });
+              }
+            }}
             onStartShouldSetResponder={() => Boolean(snap()?.floorplan)}
             onResponderGrant={(ev: GestureResponderEvent) => {
               grantPageX = ev.pageX;
@@ -313,11 +318,19 @@ export function DeepanoStageCanvas(props: {
             onResponderRelease={(ev: GestureResponderEvent) => {
               const s = snap();
               const fp = s?.floorplan;
-              if (!fp) return;
+              const sz = stageSize();
+              if (!fp || sz.width <= 0 || sz.height <= 0) return;
               const dx = ev.pageX - grantPageX;
               const dy = ev.pageY - grantPageY;
               if (Math.hypot(dx, dy) > 8) return;
-              const pt = floorplanTapToWorld(fp, grantLocalX + dx, grantLocalY + dy, canvasWidth, canvasHeight, 14);
+              const pt = floorplanTapToWorld(
+                fp,
+                grantLocalX + dx,
+                grantLocalY + dy,
+                sz.width,
+                sz.height,
+                STAGE_FLOORPLAN_PAD,
+              );
               if (!pt) return;
               const hitRoom = hitTestHubFloorplanRoom(pt.x, pt.y, fp);
               void props.ctx.sendCommand({ type: "nav_goto", x: pt.x, y: pt.y });
@@ -333,8 +346,12 @@ export function DeepanoStageCanvas(props: {
               class="w-full h-full"
               style={{ pointerEvents: "none" }}
               draw={(cx, sz) => {
-                canvasWidth = sz.width;
-                canvasHeight = sz.height;
+                if (sz.width > 0 && sz.height > 0) {
+                  const cur = stageSize();
+                  if (cur.width !== sz.width || cur.height !== sz.height) {
+                    stageSize.set({ width: sz.width, height: sz.height });
+                  }
+                }
                 const s = snap();
                 if (!s?.floorplan) {
                   cx.clearRect(0, 0, sz.width, sz.height);

@@ -2,13 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://deepano.com/schemas/deepano-ws/1.0/floorplan.schema.json",
   "x-spdx-license": "Apache-2.0",
-  "title": "Deepano FloorplanScene v1 & Room Edit Rules",
+  "title": "Deepano FloorplanScene v1 & Ordered Room Edit Operations",
   "$defs": {
+    "coord_m": {
+      "type": "number",
+      "minimum": -500,
+      "maximum": 500
+    },
     "point2d": {
       "type": "array",
       "prefixItems": [
-        { "type": "number" },
-        { "type": "number" }
+        { "$ref": "#/$defs/coord_m" },
+        { "$ref": "#/$defs/coord_m" }
       ],
       "minItems": 2,
       "maxItems": 2
@@ -32,10 +37,10 @@
       "required": ["min_x", "min_y", "max_x", "max_y"],
       "additionalProperties": false,
       "properties": {
-        "min_x": { "type": "number" },
-        "min_y": { "type": "number" },
-        "max_x": { "type": "number" },
-        "max_y": { "type": "number" }
+        "min_x": { "$ref": "#/$defs/coord_m" },
+        "min_y": { "$ref": "#/$defs/coord_m" },
+        "max_x": { "$ref": "#/$defs/coord_m" },
+        "max_y": { "$ref": "#/$defs/coord_m" }
       }
     },
     "floorplan_room": {
@@ -113,21 +118,42 @@
         }
       }
     },
+    "floorplan_split_op": {
+      "type": "object",
+      "required": ["kind", "p1", "p2"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "split" },
+        "p1": { "$ref": "#/$defs/point2d" },
+        "p2": { "$ref": "#/$defs/point2d" }
+      }
+    },
+    "floorplan_merge_op": {
+      "type": "object",
+      "required": ["kind", "a", "b"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "merge" },
+        "a": { "$ref": "#/$defs/point2d" },
+        "b": { "$ref": "#/$defs/point2d" }
+      }
+    },
+    "floorplan_op": {
+      "oneOf": [
+        { "$ref": "#/$defs/floorplan_split_op" },
+        { "$ref": "#/$defs/floorplan_merge_op" }
+      ]
+    },
     "floorplan_edits": {
       "type": "object",
-      "required": ["version", "merge_pairs", "split_cuts", "room_names"],
+      "required": ["version", "ops", "room_names"],
       "additionalProperties": false,
       "properties": {
         "version": { "const": 1 },
-        "merge_pairs": {
+        "ops": {
           "type": "array",
           "maxItems": 64,
-          "items": { "$ref": "#/$defs/segment2d" }
-        },
-        "split_cuts": {
-          "type": "array",
-          "maxItems": 64,
-          "items": { "$ref": "#/$defs/segment2d" }
+          "items": { "$ref": "#/$defs/floorplan_op" }
         },
         "room_names": {
           "type": "array",

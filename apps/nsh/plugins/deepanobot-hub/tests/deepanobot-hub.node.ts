@@ -22,9 +22,11 @@ import {
   floorplanWorldToCanvas,
   hitTestHubFloorplanRoom,
   isVoiceEstopText,
+  layoutStageRoomBadges,
   normalizeHubWsUrl,
   parseHubFloorplanScene,
   snapshotTapToWorld,
+  STAGE_FLOORPLAN_PAD,
   type DeepanoHubState,
   type HubFloorplanScene,
 } from "../contracts.js";
@@ -901,18 +903,196 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
     };
     assert.ok(parseHubFloorplanScene(sampleScene));
     assert.equal(parseHubFloorplanScene({ version: 2 }), null);
+    assert.equal(parseHubFloorplanScene({ version: 1, outer_polys: [], rooms: [] }), null);
 
-    const fit = computeFloorplanFit(sampleScene, 320, 240, 14)!;
+    const fit = computeFloorplanFit(sampleScene, 320, 240, STAGE_FLOORPLAN_PAD)!;
     assert.ok(fit && fit.scale > 0);
     for (const [wx, wy] of [[-1.5, 0.25], [1.8, -0.9], [0.1, 1.2], [-2.2, -1.4]] as const) {
       const cp = floorplanWorldToCanvas(wx, wy, fit);
-      const back = floorplanTapToWorld(sampleScene, cp.x, cp.y, 320, 240, 14);
+      const back = floorplanTapToWorld(sampleScene, cp.x, cp.y, 320, 240, STAGE_FLOORPLAN_PAD);
       assert.ok(back, "Expected valid round-trip world coordinate");
       assert.ok(Math.hypot(back.x - wx, back.y - wy) <= 0.002, `Round-trip drift too large: ${JSON.stringify(back)} vs [${wx},${wy}]`);
+    }
+    // Verify robot heading `screenRad = fit.alignRad - yaw` matches projected forward vector across all 4 quadrants!
+    for (const alignDeg of [-31, 0, 25]) {
+      const f = computeFloorplanFit({ ...sampleScene, align_deg: alignDeg }, 320, 240, STAGE_FLOORPLAN_PAD)!;
+      const p0 = floorplanWorldToCanvas(0, 0, f);
+      for (const yaw of [-2.5, -0.6, 0.5, 2.1]) {
+        const p1 = floorplanWorldToCanvas(Math.cos(yaw), Math.sin(yaw), f);
+        const projRad = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+        let diff = (f.alignRad - yaw) - projRad;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff <= -Math.PI) diff += 2 * Math.PI;
+        assert.ok(Math.abs(diff) <= 1e-6, `Heading angle mismatch at align=${alignDeg} yaw=${yaw}`);
+      }
     }
     assert.equal(hitTestHubFloorplanRoom(-1.5, 0.2, sampleScene)?.name, "客厅");
     assert.equal(hitTestHubFloorplanRoom(1.5, 0.2, sampleScene)?.name, "主卧");
     assert.equal(hitTestHubFloorplanRoom(5.0, 5.0, sampleScene), null);
+
+    // Stage badge layout avoids overlapping boxes even for co-located labels
+    const crowded = layoutStageRoomBadges(
+      [
+        sampleScene.rooms[0]!,
+        { ...sampleScene.rooms[1]!, label_world: [-1.48, 0.02] },
+      ],
+      fit,
+    );
+    assert.equal(crowded.length, 2);
+    const [cb0, cb1] = crowded as [typeof crowded[0], typeof crowded[0]];
+    const ov = Math.abs(cb0.cx - cb1.cx) < (cb0.bw + cb1.bw) * 0.5 && Math.abs(cb0.cy - cb1.cy) < (cb0.bh + cb1.bh) * 0.5;
+    assert.equal(ov, false, "Stage room badges must not overlap");
+  });
+
+  it("syncs floorplan edits automatically via robot.mgmt_updated(floorplan), prevents cross-floor ghost on switch_map, and filters robot_pose.valid===false", async () => {
+    const TOKEN = "fp-sync-tok-99";
+    const fpFloorA: HubFloorplanScene = {
+      version: 1,
+      map_uid: "floor-a",
+      grid_digest: "aaaaaaaaaaaaaaaa",
+      edit_rev: 0,
+      align_deg: 0,
+      bounds_world: { min_x: -2, min_y: -2, max_x: 2, max_y: 2 },
+      outer_polys: [[[-2, -2], [2, -2], [2, 2], [-2, 2]]],
+      island_polys: [],
+      rooms: [{ room_id: "rm_1", name: "房间 1", auto_name: "房间 1", color_idx: 0, area_m2: 16, label_world: [0, 0], nav_world: [0, 0], poly: [[-2, -2], [2, -2], [2, 2], [-2, 2]] }],
+      seams: [],
+    };
+    const fpFloorAEdited: HubFloorplanScene = {
+      ...fpFloorA,
+      edit_rev: 2,
+      rooms: [{ ...fpFloorA.rooms[0]!, name: "主客厅" }],
+    };
+
+    let currentFloor = "floor-a";
+    let currentEditRev = 0;
+    const seenSnapParams: Array<Record<string, unknown>> = [];
+    const hub = await startLoopbackHubServer(TOKEN, "ep-fp", (conn, msg) => {
+      if (msg.type !== "rpc.req") return;
+      const op = String(msg.op);
+      const p = (msg.params ?? {}) as Record<string, unknown>;
+      if (op === "slam.maps.list") {
+        conn.send({
+          v: "1.0",
+          type: "rpc.res",
+          id: msg.id,
+          ok: true,
+          data: {
+            active_map_uid: currentFloor,
+            maps: [
+              { map_uid: "floor-a", display_name: "一楼", is_active: currentFloor === "floor-a", size_bytes: 1000 },
+              { map_uid: "floor-b", display_name: "二楼", is_active: currentFloor === "floor-b", size_bytes: 1000 },
+            ],
+          },
+        });
+      } else if (op === "slam.maps.switch") {
+        currentFloor = String(p.map_uid ?? "floor-b");
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      } else if (op === "robot.map_snapshot") {
+        seenSnapParams.push(p);
+        if (currentFloor === "floor-a") {
+          if (p.since_crc === 1001 && p.since_edit_rev === 0 && currentEditRev === 2) {
+            conn.send({
+              v: "1.0",
+              type: "rpc.res",
+              id: msg.id,
+              ok: true,
+              data: {
+                unchanged: false,
+                image_unchanged: true,
+                crc: 1001,
+                map_uid: "floor-a",
+                floorplan_edit_rev: 2,
+                floorplan: fpFloorAEdited,
+                robot_pose: { x: 0, y: 0, yaw: 0, valid: false },
+              },
+            });
+          } else {
+            conn.send({
+              v: "1.0",
+              type: "rpc.res",
+              id: msg.id,
+              ok: true,
+              data: {
+                crc: 1001,
+                map_uid: "floor-a",
+                floorplan_edit_rev: currentEditRev,
+                image_data_uri: "data:image/png;base64,FLOOR_A",
+                grid: { width: 100, height: 80, resolution_m: 0.05, origin_x_m: -2, origin_y_m: -2 },
+                floorplan: currentEditRev === 2 ? fpFloorAEdited : fpFloorA,
+                robot_pose: { x: 0.5, y: -0.3, yaw: 0.2, valid: true },
+              },
+            });
+          }
+        } else {
+          conn.send({
+            v: "1.0",
+            type: "rpc.res",
+            id: msg.id,
+            ok: true,
+            data: {
+              crc: 2002,
+              map_uid: "floor-b",
+              floorplan_edit_rev: 0,
+              image_data_uri: "data:image/png;base64,FLOOR_B",
+              grid: { width: 60, height: 60, resolution_m: 0.05, origin_x_m: -1, origin_y_m: -1 },
+              robot_pose: { x: 0, y: 0, yaw: 0, valid: false },
+            },
+          });
+        }
+      } else {
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      }
+    });
+
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx, { bulkIdleMs: 5_000 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h-fp",
+        label: "FpHub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token: TOKEN,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      await plugin.handleCommand({ type: "refresh_snapshot", force: true });
+      assert.equal(harness.getState().mapSnapshot?.mapUid, "floor-a");
+      assert.equal(harness.getState().mapSnapshot?.floorplan?.rooms[0]?.name, "房间 1");
+      assert.equal(harness.getState().mapSnapshot?.robotX, 0.5);
+
+      currentEditRev = 2;
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.mgmt_updated",
+        epoch: "ep-fp",
+        seq: 12,
+        ts_ms: Date.now(),
+        data: { robot_id: "x5-1", section: "floorplan", map_uid: "floor-a", edit_rev: 2 },
+      });
+      await waitFor(() => harness.getState().mapSnapshot?.floorplan?.rooms[0]?.name === "主客厅");
+      const snapAfterEdit = harness.getState().mapSnapshot!;
+      assert.equal(snapAfterEdit.floorplanEditRev, 2);
+      assert.equal(snapAfterEdit.dataUri, "data:image/png;base64,FLOOR_A", "image_unchanged preserves Floor A dataUri");
+      assert.equal(snapAfterEdit.width, 100, "image_unchanged preserves Floor A grid width");
+      assert.equal(snapAfterEdit.robotX, null, "robot_pose.valid === false MUST clear robotX to null (no ghost arrow at 0,0)");
+      assert.equal(seenSnapParams[seenSnapParams.length - 1]?.since_edit_rev, 0);
+      assert.equal(seenSnapParams[seenSnapParams.length - 1]?.since_map_uid, "floor-a");
+
+      await plugin.handleCommand({ type: "switch_map", mapUid: "floor-b" });
+      assert.equal(harness.getState().mapSnapshot, null, "switch_map must clear previous floor snapshot immediately");
+      await plugin.handleCommand({ type: "refresh_snapshot", force: true });
+      const snapB = harness.getState().mapSnapshot!;
+      assert.equal(snapB.mapUid, "floor-b");
+      assert.equal(snapB.dataUri, "data:image/png;base64,FLOOR_B");
+      assert.equal(snapB.floorplan, null, "Floor B without floorplan MUST NOT inherit Floor A's floorplan!");
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
   });
 
   it("enforces zero non-type runtime imports, zero custom colors, zero emojis, and zero http:// openUrl in ui/*", () => {

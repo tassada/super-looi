@@ -521,7 +521,17 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       case "switch_map": {
         if (!this.ws || !target) throw new Error("未连接机器人");
         const r = await this.ws.rpc("slam.maps.switch", { map_uid: cmd.mapUid }, { target });
+        // Immediately clear previous floor's snapshot to prevent cross-floor ghost overlays
+        this.ctx.setState((prev) => ({
+          ...prev,
+          activeMapUid: cmd.mapUid,
+          mapSnapshot: null,
+          pendingProposal: null,
+        }));
         await this.refreshMaps();
+        if (this.ctx.getState().stageMode === "S4") {
+          void this.refreshSnapshot(true);
+        }
         return r;
       }
       case "expansion_action": {
@@ -690,11 +700,22 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     if (topic === "slam.status") {
       const inner = (data.status && typeof data.status === "object" ? (data.status as Record<string, unknown>) : data);
-      this.ctx.setState((prev) => ({
-        ...prev,
-        ...(typeof inner.active_map_uid === "string" && inner.active_map_uid ? { activeMapUid: inner.active_map_uid } : {}),
-        ...(typeof inner.expansion_active === "boolean" ? { expansionActive: inner.expansion_active } : {}),
-      }));
+      const nextUid = typeof inner.active_map_uid === "string" && inner.active_map_uid ? inner.active_map_uid : "";
+      let mapSwitched = false;
+      this.ctx.setState((prev) => {
+        if (nextUid && prev.mapSnapshot?.mapUid && prev.mapSnapshot.mapUid !== nextUid) {
+          mapSwitched = true;
+        }
+        return {
+          ...prev,
+          ...(nextUid ? { activeMapUid: nextUid } : {}),
+          ...(mapSwitched ? { mapSnapshot: null, pendingProposal: null } : {}),
+          ...(typeof inner.expansion_active === "boolean" ? { expansionActive: inner.expansion_active } : {}),
+        };
+      });
+      if (mapSwitched && this.ctx.getState().stageMode === "S4") {
+        void this.refreshSnapshot(true);
+      }
       return;
     }
     if (topic === "lease.preempted") {
@@ -722,8 +743,20 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     if (topic === "robot.mgmt_updated") {
       const section = String(data.section ?? "");
+      const activeId = getActiveRobot(this.ctx.getState())?.id;
+      const evRobotId = typeof data.robot_id === "string" ? data.robot_id : "";
+      const matchesActive = !evRobotId || !activeId || evRobotId === activeId;
       if (section === "persons" || section === "policy") void this.hydrateRobotAux();
-      if (section === "places" || section === "map") void this.refreshMaps();
+      if (section === "places" || section === "map") {
+        void this.refreshMaps();
+        if (matchesActive && this.ctx.getState().stageMode === "S4") {
+          void this.refreshSnapshot(false);
+        }
+      }
+      if (section === "floorplan" && matchesActive) {
+        // Instant automatic floorplan sync (< 500 ms, zero PNG re-transfer when image unchanged!)
+        void this.refreshSnapshot(false);
+      }
     }
   }
 
@@ -787,35 +820,117 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     const st = this.ctx.getState();
     const target = getActiveRobot(st)?.id;
     if (!this.ws?.isCtrlConnected() || !target) return { ok: false };
-    const rawCrc = !force && st.mapSnapshot?.crc ? st.mapSnapshot.crc.trim() : "";
+    const prevSnap = st.mapSnapshot;
+    const rawCrc = !force && prevSnap?.crc ? prevSnap.crc.trim() : "";
     const sinceCrc = /^\d+$/.test(rawCrc) ? Number.parseInt(rawCrc, 10) : undefined;
+    const reqParams: Record<string, unknown> = { max_dim: 320 };
+    if (sinceCrc !== undefined && Number.isSafeInteger(sinceCrc)) {
+      reqParams.since_crc = sinceCrc;
+      if (prevSnap && typeof prevSnap.floorplanEditRev === "number" && prevSnap.floorplanEditRev >= 0) {
+        reqParams.since_edit_rev = prevSnap.floorplanEditRev;
+      }
+      if (prevSnap?.mapUid) {
+        reqParams.since_map_uid = prevSnap.mapUid;
+      }
+    }
     const res = await this.ws.rpc<Record<string, unknown>>(
       "robot.map_snapshot",
-      { max_dim: 320, ...(sinceCrc !== undefined && Number.isSafeInteger(sinceCrc) ? { since_crc: sinceCrc } : {}) },
+      reqParams,
       { lane: "bulk", target },
     );
-    if (res.unchanged) return res;
-    const grid = (res.grid && typeof res.grid === "object" ? (res.grid as Record<string, unknown>) : {}) as Record<string, unknown>;
-    const rp = (res.robot_pose && typeof res.robot_pose === "object" ? (res.robot_pose as Record<string, unknown>) : {}) as Record<string, unknown>;
+    const rp = (res.robot_pose && typeof res.robot_pose === "object" ? (res.robot_pose as Record<string, unknown>) : null);
+    const poseValid =
+      rp !== null &&
+      rp.valid === true &&
+      typeof rp.x === "number" &&
+      Number.isFinite(rp.x) &&
+      typeof rp.y === "number" &&
+      Number.isFinite(rp.y);
+    const nextRobotX = poseValid ? (rp!.x as number) : null;
+    const nextRobotY = poseValid ? (rp!.y as number) : null;
+    const nextRobotYaw = poseValid && typeof rp!.yaw === "number" && Number.isFinite(rp!.yaw) ? (rp!.yaw as number) : null;
+
+    if (res.unchanged) {
+      if (rp !== null) {
+        this.ctx.setState((prev) =>
+          prev.mapSnapshot
+            ? {
+                ...prev,
+                mapSnapshot: {
+                  ...prev.mapSnapshot,
+                  robotX: nextRobotX,
+                  robotY: nextRobotY,
+                  robotYaw: nextRobotYaw,
+                  updatedAtMs: Date.now(),
+                },
+              }
+            : prev,
+        );
+      }
+      return res;
+    }
+
+    const grid = (res.grid && typeof res.grid === "object" ? (res.grid as Record<string, unknown>) : null);
     const parsedFloorplan = parseHubFloorplanScene(res.floorplan);
-    this.ctx.setState((prev) => ({
-      ...prev,
-      mapSnapshot: {
-        crc: String(res.crc32 ?? res.crc ?? ""),
-        dataUri: typeof res.image_data_uri === "string" ? res.image_data_uri : prev.mapSnapshot?.dataUri ?? null,
-        floorplan: parsedFloorplan ?? (res.floorplan === null ? null : prev.mapSnapshot?.floorplan ?? null),
-        width: Number(grid.width ?? 0),
-        height: Number(grid.height ?? 0),
-        resolutionM: Number(grid.resolution_m ?? 0.05) || 0.05,
-        originXM: Number(grid.origin_x_m ?? 0),
-        originYM: Number(grid.origin_y_m ?? 0),
-        originYawRad: Number(grid.origin_yaw_rad ?? 0) || 0,
-        robotX: typeof rp.x === "number" ? rp.x : null,
-        robotY: typeof rp.y === "number" ? rp.y : null,
-        robotYaw: typeof rp.yaw === "number" ? rp.yaw : null,
-        updatedAtMs: Date.now(),
-      },
-    }));
+    const nextMapUid =
+      typeof res.map_uid === "string" && res.map_uid.trim()
+        ? res.map_uid.trim()
+        : parsedFloorplan?.map_uid || st.activeMapUid || "";
+    const validFloorplan =
+      parsedFloorplan && (!parsedFloorplan.map_uid || !nextMapUid || parsedFloorplan.map_uid === nextMapUid)
+        ? parsedFloorplan
+        : null;
+    const nextEditRev =
+      typeof res.floorplan_edit_rev === "number" && Number.isInteger(res.floorplan_edit_rev) && res.floorplan_edit_rev >= 0
+        ? res.floorplan_edit_rev
+        : validFloorplan?.edit_rev ?? 0;
+
+    this.ctx.setState((prev) => {
+      const sameMap = Boolean(
+        prev.mapSnapshot &&
+          ((prev.mapSnapshot.mapUid && nextMapUid && prev.mapSnapshot.mapUid === nextMapUid) ||
+            (!prev.mapSnapshot.mapUid && !nextMapUid)),
+      );
+      const keepPrevImg = res.image_unchanged === true && sameMap && prev.mapSnapshot !== null;
+      const hasGrid = grid !== null && Number(grid.width ?? 0) > 0 && Number(grid.height ?? 0) > 0;
+      const nextDataUri =
+        typeof res.image_data_uri === "string"
+          ? res.image_data_uri
+          : keepPrevImg
+            ? prev.mapSnapshot!.dataUri
+            : null;
+      const nextCrc = String(res.crc32 ?? res.crc ?? (keepPrevImg ? prev.mapSnapshot!.crc : ""));
+      return {
+        ...prev,
+        ...(nextMapUid ? { activeMapUid: nextMapUid } : {}),
+        mapSnapshot: {
+          crc: nextCrc,
+          mapUid: nextMapUid,
+          floorplanEditRev: nextEditRev,
+          dataUri: nextDataUri,
+          // Strictly NEVER inherit previous floor's floorplan on non-unchanged responses!
+          floorplan: validFloorplan,
+          width: hasGrid ? Number(grid!.width) : keepPrevImg ? prev.mapSnapshot!.width : 0,
+          height: hasGrid ? Number(grid!.height) : keepPrevImg ? prev.mapSnapshot!.height : 0,
+          resolutionM: hasGrid
+            ? Number(grid!.resolution_m ?? 0.05) || 0.05
+            : keepPrevImg
+              ? prev.mapSnapshot!.resolutionM
+              : 0.05,
+          originXM: hasGrid ? Number(grid!.origin_x_m ?? 0) : keepPrevImg ? prev.mapSnapshot!.originXM : 0,
+          originYM: hasGrid ? Number(grid!.origin_y_m ?? 0) : keepPrevImg ? prev.mapSnapshot!.originYM : 0,
+          originYawRad: hasGrid
+            ? Number(grid!.origin_yaw_rad ?? 0) || 0
+            : keepPrevImg
+              ? prev.mapSnapshot!.originYawRad
+              : 0,
+          robotX: nextRobotX,
+          robotY: nextRobotY,
+          robotYaw: nextRobotYaw,
+          updatedAtMs: Date.now(),
+        },
+      };
+    });
     return res;
   }
 

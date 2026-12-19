@@ -93,6 +93,8 @@ export interface HubFloorplanScene {
 
 export interface HubMapSnapshotView {
   readonly crc: string;
+  readonly mapUid: string;
+  readonly floorplanEditRev: number;
   readonly dataUri: string | null;
   readonly floorplan: HubFloorplanScene | null;
   readonly width: number;
@@ -463,9 +465,94 @@ export function hitTestHubFloorplanRoom(
   return null;
 }
 
+export const STAGE_FLOORPLAN_PAD = 14;
+
 export function parseHubFloorplanScene(raw: unknown): HubFloorplanScene | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
-  if (o.version !== 1 || !Array.isArray(o.outer_polys) || !Array.isArray(o.rooms)) return null;
+  if (
+    o.version !== 1 ||
+    !Array.isArray(o.outer_polys) ||
+    !Array.isArray(o.island_polys) ||
+    !Array.isArray(o.rooms) ||
+    !Array.isArray(o.seams)
+  ) {
+    return null;
+  }
   return o as unknown as HubFloorplanScene;
+}
+
+/** Deterministic CJK/ASCII text width estimate at 9px font (avoids relying on unimplemented NSH `measureText`). */
+export function estimateStageLabelWidthPx(text: string): number {
+  let w = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    w += code > 0x2e7f ? 9.4 : 5.4;
+  }
+  return Math.ceil(w);
+}
+
+export interface StageRoomBadgeBox {
+  readonly room: HubFloorplanRoom;
+  readonly label: string;
+  readonly cx: number;
+  readonly cy: number;
+  readonly bw: number;
+  readonly bh: number;
+}
+
+/** Area-descending greedy AABB room badge placement with truncation and vertical nudge avoidance. */
+export function layoutStageRoomBadges(
+  rooms: readonly HubFloorplanRoom[],
+  fit: FloorplanCanvasFit,
+): StageRoomBadgeBox[] {
+  const sorted = [...rooms].sort((a, b) => b.area_m2 - a.area_m2);
+  const placed: Array<StageRoomBadgeBox & { readonly bx: number; readonly by: number }> = [];
+  const bh = 15;
+  const maxBw = 96;
+  const gap = 3;
+  const nudges = [0, -11, 11, -22, 22];
+
+  const overlaps = (bx: number, by: number, bw: number): boolean => {
+    for (const p of placed) {
+      if (bx < p.bx + p.bw + gap && bx + bw + gap > p.bx && by < p.by + p.bh + gap && by + bh + gap > p.by) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const rm of sorted) {
+    const sp = floorplanWorldToCanvas(rm.label_world[0], rm.label_world[1], fit);
+    const suffix = ` · ${rm.area_m2.toFixed(0)}m²`;
+    let name = rm.name;
+    let label = `${name}${suffix}`;
+    while (name.length > 1 && estimateStageLabelWidthPx(label) + 10 > maxBw) {
+      name = name.slice(0, -1);
+      label = `${name}…${suffix}`;
+    }
+    const bw = Math.max(36, Math.min(maxBw, estimateStageLabelWidthPx(label) + 10));
+    let chosenY: number | null = null;
+    for (const dy of nudges) {
+      const cy = sp.y + dy;
+      const bx = sp.x - bw * 0.5;
+      const by = cy - bh * 0.5;
+      if (!overlaps(bx, by, bw)) {
+        chosenY = cy;
+        break;
+      }
+    }
+    if (chosenY === null) continue;
+    placed.push({
+      room: rm,
+      label,
+      cx: sp.x,
+      cy: chosenY,
+      bw,
+      bh,
+      bx: sp.x - bw * 0.5,
+      by: chosenY - bh * 0.5,
+    });
+  }
+  return placed;
 }

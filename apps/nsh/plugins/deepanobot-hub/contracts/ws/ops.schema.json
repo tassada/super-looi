@@ -75,7 +75,9 @@
       "additionalProperties": false,
       "properties": {
         "max_dim": { "type": "integer", "minimum": 64, "maximum": 320 },
-        "since_crc": { "type": "integer", "minimum": 0 }
+        "since_crc": { "type": "integer", "minimum": 0 },
+        "since_edit_rev": { "type": "integer", "minimum": 0 },
+        "since_map_uid": { "type": "string", "maxLength": 64 }
       }
     },
     "slam.maps.reset_active": {
