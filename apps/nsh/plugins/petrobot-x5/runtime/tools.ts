@@ -384,7 +384,7 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       name: "petrobot_goto_place",
       label: "前往指定房间/地点",
       description:
-        "控制 DeepanoBot 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)（底图只读）。",
+        "控制 DeepanoBot 安全导航至语义地图中的指定房间/地点名称，或指定地图坐标 (x, y, yaw)（底图只读；若尚未定位，将返回 WAITING_LOCALIZATION 并先自动认路，确认后自动出发）。",
       parameters: gotoPlaceParams,
       run: execGotoPlace,
     },

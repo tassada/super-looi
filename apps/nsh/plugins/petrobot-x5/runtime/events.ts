@@ -12,6 +12,7 @@ export interface MappedBodyEventReaction {
 export const SUPPORTED_BODY_EVENTS: readonly EbcBodyEventType[] = [
   "SOMATIC_LIFTED",
   "SOMATIC_RELOCALIZING",
+  "SOMATIC_RELOC_NEEDS_HELP",
   "SOMATIC_RECOVERED",
   "SOMATIC_OBSTACLE_STOP",
   "SOMATIC_HARD_BRAKE",
@@ -55,7 +56,12 @@ export function mapBodyEventToReaction(
 
     case "SOMATIC_RELOCALIZING": {
       const expression: CanonicalFaceExpression = "searching_radar";
-      const summary = "机器人正在重新定位中";
+      const stage = String(data.stage ?? "").trim().toUpperCase();
+      const summary = stage === "L1_SCAN" ? "机器人正在原地 360° 扫视认路" : "机器人正在确认当前位置";
+      const spoken =
+        stage === "L1_SCAN"
+          ? "我先原地转一圈认一下路，马上就好。"
+          : "我正在确认周围的位置，稍等我一下。";
       return {
         eventType,
         expression,
@@ -64,10 +70,43 @@ export function mapBodyEventToReaction(
           id,
           category: "status_update",
           contract: "external_push",
-          title: "重定位中",
-          rawSummary: `${summary} (prev=${String(data.prev_guard_state ?? "UNKNOWN")})`,
-          spokenCandidate: "我正在确认周围的位置，稍等我一下。",
+          title: "自动认路中",
+          rawSummary: `${summary} (stage=${stage || "RELOC_ONLY"}, prev=${String(data.prev_guard_state ?? "UNKNOWN")})`,
+          spokenCandidate: spoken,
           dedupeKey: "petrobot-x5:somatic:relocalizing",
+          urgencyHint: "normal",
+          expressionHint: expression,
+        },
+      };
+    }
+
+    case "SOMATIC_RELOC_NEEDS_HELP": {
+      const expression: CanonicalFaceExpression = "confused";
+      const helpReason = String(data.help_reason ?? "").trim().toUpperCase();
+      const spokenByReason: Readonly<Record<string, string>> = {
+        EMPTY_MAP: "我还没有记住家里的地图，先帮我建一下图吧。",
+        LOW_BATTERY: "我电量有点低，不敢自己转圈认路啦，帮我充会儿电吧。",
+        CHARGING: "我还在充电，先不动弹啦。",
+        POLICY_RESTRICTED: "你设置了静待不动，我现在没认出位置，需要帮我挪一下或者让我转一圈。",
+        ENVIRONMENT_BLOCKED: "周围有点挤，我转不开身认路，能帮我往空旷一点的地方挪一下吗？",
+        HUMAN_PREEMPTED: "我先按你的遥控停住啦，挪到空旷处再叫我认路。",
+      };
+      const spoken =
+        spokenByReason[helpReason] ??
+        "我转了一圈还是没认出这是哪儿，能帮我挪到熟悉一点的地方或者换一下楼层地图吗？";
+      const summary = `自动认路需要协助 (${helpReason || "NEEDS_HELP"})`;
+      return {
+        eventType,
+        expression,
+        summary,
+        proposal: {
+          id,
+          category: "alert",
+          contract: "external_push",
+          title: "需要帮忙认路",
+          rawSummary: summary,
+          spokenCandidate: spoken,
+          dedupeKey: "petrobot-x5:somatic:reloc_needs_help",
           urgencyHint: "normal",
           expressionHint: expression,
         },

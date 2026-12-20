@@ -959,12 +959,12 @@ test("petrobot-x5 intercepts local stop/estop phrases bypassing cloud LLM", asyn
   await h.plugin.stop();
 });
 
-test("petrobot-x5 consumes all 10 WS BodyEvents with background_ambient face expressions and Layer 0 proposeAnnouncement", async () => {
+test("petrobot-x5 consumes all 11 WS BodyEvents with background_ambient face expressions and Layer 0 proposeAnnouncement", async () => {
   const h = createHarness();
   await h.plugin.start();
   await flushMicrotasks();
 
-  assert.equal(SUPPORTED_BODY_EVENTS.length, 10);
+  assert.equal(SUPPORTED_BODY_EVENTS.length, 11);
   assert.ok(h.faceLeaseLayers.includes("background_ambient"));
 
   const sock = h.wsConnections[0]!;
@@ -977,6 +977,8 @@ test("petrobot-x5 consumes all 10 WS BodyEvents with background_ambient face exp
       data: {
         guard_state: "HOLD",
         prev_guard_state: "HOLD",
+        stage: "L1_SCAN",
+        help_reason: "ENCLOSED_SPACE",
         blocker: "virtual_bumper",
         near_obstacle_m: 0.21,
         count: 1,
@@ -990,15 +992,19 @@ test("petrobot-x5 consumes all 10 WS BodyEvents with background_ambient face exp
   }
   await flushMicrotasks(12);
 
-  assert.equal(h.proposals.length, 10);
-  assert.equal(h.expressions.length, 10);
+  assert.equal(h.proposals.length, 11);
+  assert.equal(h.expressions.length, 11);
 
   for (const proposal of h.proposals) {
     assert.ok(typeof proposal.dedupeKey === "string" && proposal.dedupeKey.length > 0);
     assert.ok(proposal.urgencyHint !== undefined);
     assert.ok(typeof proposal.expressionHint === "string" && proposal.expressionHint.length > 0);
   }
-  assert.equal(h.getState().recentEvents.length, 10);
+  assert.equal(h.getState().recentEvents.length, 11);
+  const helpProp = h.proposals.find((p) => p.dedupeKey === "petrobot-x5:somatic:reloc_needs_help");
+  assert.ok(helpProp, "SOMATIC_RELOC_NEEDS_HELP proposal must be emitted");
+  assert.equal(helpProp?.expressionHint, "confused");
+  assert.ok(!String(helpProp?.spokenCandidate ?? "").includes("锚点"));
 
   await h.plugin.stop();
 });

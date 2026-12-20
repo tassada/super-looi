@@ -101,6 +101,7 @@ export type EbcExpressOp =
 export type EbcBodyEventType =
   | "SOMATIC_LIFTED"
   | "SOMATIC_RELOCALIZING"
+  | "SOMATIC_RELOC_NEEDS_HELP"
   | "SOMATIC_RECOVERED"
   | "SOMATIC_OBSTACLE_STOP"
   | "SOMATIC_HARD_BRAKE"
@@ -109,6 +110,23 @@ export type EbcBodyEventType =
   | "SOCIAL_PERSON_LOCKED"
   | "SOCIAL_PERSON_LOST"
   | "VITALS_LOW_BATTERY";
+
+export type UnlocalizedRelocPolicy = "passive_only" | "spin_only" | "spin_and_roam";
+export type EbcRelocStage = "IDLE" | "L0_STILL" | "L1_SCAN" | "L2_ROAM" | "L3_NEEDS_HELP";
+
+export interface EbcRelocSnapshot {
+  readonly stage: EbcRelocStage | string;
+  readonly ui_visible: boolean;
+  readonly help_reason: string | null;
+  readonly pending_goal?: EbcNavGoalState | null;
+  readonly roam_supported?: boolean;
+  readonly roam_once_active?: boolean;
+  readonly policy?: UnlocalizedRelocPolicy | string;
+  readonly progress_pct?: number;
+  readonly elapsed_sec?: number;
+  readonly can_retry_scan?: boolean;
+  readonly can_allow_roam_once?: boolean;
+}
 
 export interface EbcPlaceEntry {
   readonly id?: string;
@@ -156,6 +174,7 @@ export interface EmbodiedPolicy {
   readonly speed_gear: DeepanoBotSpeedGear;
   readonly speed_scale: number;
   readonly wake_auto_turn_enabled?: boolean;
+  readonly unlocalized_reloc_policy?: UnlocalizedRelocPolicy;
   readonly keepout_enforced?: boolean;
   readonly mcp_groups: EmbodiedPolicyMcpGroups;
 }
@@ -164,6 +183,7 @@ export interface EmbodiedPolicyPatch {
   readonly speed_gear?: DeepanoBotSpeedGear;
   readonly speed_scale?: number;
   readonly wake_auto_turn_enabled?: boolean;
+  readonly unlocalized_reloc_policy?: UnlocalizedRelocPolicy;
   readonly mcp_groups?: Partial<EmbodiedPolicyMcpGroups>;
 }
 
@@ -382,6 +402,7 @@ export interface EbcState {
   readonly vio_yaw?: number;
   readonly vio_yaw_valid?: boolean;
   readonly map_pose?: EbcMapPose;
+  readonly reloc?: EbcRelocSnapshot | null;
   readonly lease?: EbcControlLease | null;
   readonly active_task?: EbcTaskRecord | null;
   readonly keepout_enforced?: boolean;

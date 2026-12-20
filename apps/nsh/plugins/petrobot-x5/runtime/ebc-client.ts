@@ -169,6 +169,11 @@ export function parseEmbodiedPolicy(raw: unknown): EmbodiedPolicy | null {
     obj.mcp_groups && typeof obj.mcp_groups === "object"
       ? (obj.mcp_groups as Record<string, unknown>)
       : {};
+  const rawRelocPolicy = String(obj.unlocalized_reloc_policy ?? "").trim().toLowerCase();
+  const relocPolicy =
+    rawRelocPolicy === "passive_only" || rawRelocPolicy === "spin_only" || rawRelocPolicy === "spin_and_roam"
+      ? rawRelocPolicy
+      : undefined;
   return {
     ...(typeof obj.schema_version === "number" ? { schema_version: obj.schema_version } : {}),
     ...(typeof obj.updated_at === "string" || typeof obj.updated_at === "number" || obj.updated_at === null
@@ -179,6 +184,7 @@ export function parseEmbodiedPolicy(raw: unknown): EmbodiedPolicy | null {
     ...(typeof obj.wake_auto_turn_enabled === "boolean"
       ? { wake_auto_turn_enabled: obj.wake_auto_turn_enabled }
       : {}),
+    ...(relocPolicy ? { unlocalized_reloc_policy: relocPolicy } : {}),
     keepout_enforced: false,
     mcp_groups: {
       read_state: true,
@@ -492,6 +498,9 @@ export class EbcClient {
     }
     if (patch.wake_auto_turn_enabled !== undefined) {
       payload.wake_auto_turn_enabled = Boolean(patch.wake_auto_turn_enabled);
+    }
+    if (patch.unlocalized_reloc_policy !== undefined) {
+      payload.unlocalized_reloc_policy = patch.unlocalized_reloc_policy;
     }
     if (patch.mcp_groups !== undefined) {
       payload.mcp_groups = {
