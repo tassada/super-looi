@@ -133,7 +133,12 @@ export interface DeepanoHubState {
   readonly quotaMapBytes: number;
   readonly maxMaps: number;
   readonly expansionActive: boolean;
+  readonly activeTxId: string;
   readonly pendingProposal: HubNewAreaProposal | null;
+  readonly pendingInterruptConfirm: {
+    readonly label: string;
+    readonly command: DeepanoHubCommand;
+  } | null;
   readonly mapSnapshot: HubMapSnapshotView | null;
   readonly qrTarget: HubQrTarget;
   readonly lastEstopMs: number | null;
@@ -175,17 +180,25 @@ export type DeepanoHubCommand =
   | { readonly type: "disconnect" }
   | { readonly type: "select_robot"; readonly robotId: string }
   | { readonly type: "estop"; readonly reason?: string }
-  | { readonly type: "set_mode"; readonly mode: string; readonly strategy?: string }
+  | { readonly type: "set_mode"; readonly mode: string; readonly strategy?: string; readonly confirmInterrupt?: boolean }
   | { readonly type: "set_speed"; readonly gear: HubSpeedGear }
-  | { readonly type: "follow_person"; readonly personId: string; readonly personName: string }
+  | { readonly type: "follow_person"; readonly personId: string; readonly personName: string; readonly confirmInterrupt?: boolean }
   | { readonly type: "teleop_vector"; readonly speed: number; readonly turn: number }
   | { readonly type: "teleop_release" }
   | { readonly type: "refresh_snapshot"; readonly force?: boolean }
   | { readonly type: "refresh_maps" }
-  | { readonly type: "switch_map"; readonly mapUid: string }
+  | { readonly type: "switch_map"; readonly mapUid: string; readonly confirmInterrupt?: boolean }
   | { readonly type: "expansion_action"; readonly action: "confirm" | "dismiss" | "commit" | "abort"; readonly proposalId?: string }
-  | { readonly type: "nav_goto"; readonly x: number; readonly y: number }
-  | { readonly type: "nav_cancel" };
+  | { readonly type: "nav_goto"; readonly x: number; readonly y: number; readonly confirmInterrupt?: boolean }
+  | { readonly type: "nav_cancel" }
+  | { readonly type: "confirm_pending_interrupt" }
+  | { readonly type: "dismiss_pending_interrupt" };
+
+export function isRobotMappingMode(activeMode: string | undefined | null): boolean {
+  const up = String(activeMode ?? "").trim().toUpperCase();
+  if (!up) return false;
+  return up.includes("MAP") || up.includes("EXPLORE");
+}
 
 const VOICE_ESTOP_RE =
   /(?:急停|紧急停止|立刻停|马上停|快停下|停下来|别动|emergency\s+stop|stop\s+now|e-?stop)/i;

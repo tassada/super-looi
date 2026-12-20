@@ -371,10 +371,18 @@ export class DeepanoHubWsClient {
       throw new Error("Hub ctrl WS not connected");
     }
     const id = `r-${++this.seqCounter}`;
-    const defaultTimeoutMs =
-      op === "slam.expansion.commit" || op === "robot.map_mode"
-        ? Math.max(this.rpcTimeoutMs, DEFAULT_COMMIT_RPC_TIMEOUT_MS)
-        : this.rpcTimeoutMs;
+    const isHeavyDbOp =
+      op === "slam.expansion.commit" ||
+      op === "slam.expansion.abort" ||
+      op === "robot.map_mode" ||
+      op === "slam.maps.switch" ||
+      op === "slam.maps.rollback" ||
+      op === "slam.maps.delete" ||
+      op === "slam.maps.reset_active" ||
+      op === "slam.mode";
+    const defaultTimeoutMs = isHeavyDbOp
+      ? Math.max(this.rpcTimeoutMs, DEFAULT_COMMIT_RPC_TIMEOUT_MS)
+      : this.rpcTimeoutMs;
     const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
     const frame = JSON.stringify({
       v: "1.0",

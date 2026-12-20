@@ -4,6 +4,7 @@ import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   getActiveFloorLabel,
   getActiveRobot,
+  isRobotMappingMode,
   type DeepanoHubCommand,
   type DeepanoHubState,
 } from "../contracts";
@@ -86,7 +87,20 @@ export function DeepanoStageCapsule(props: {
 
       <If when={st().expansionActive}>
         <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-stage-amber-bg border border-stage-amber-border">
-          <Text class="text-warning text-xs font-medium">扩图中</Text>
+          <Text class="text-warning text-xs font-medium">
+            {isRobotMappingMode(robot()?.activeMode) ? "建图中" : "建图已暂停"}
+          </Text>
+          <If when={!isRobotMappingMode(robot()?.activeMode)}>
+            <Button
+              testID="deepano-capsule-exp-resume"
+              onPress={() =>
+                void props.ctx.sendCommand({ type: "set_mode", mode: "MAP", strategy: "manual" })
+              }
+              class="px-1.5 py-0.5 rounded-full bg-stage-mist-bg border border-stage-mist-border"
+            >
+              <Text class="text-stage-fg text-xs font-semibold">继续</Text>
+            </Button>
+          </If>
           <Button
             testID="deepano-capsule-exp-commit"
             onPress={() => void props.ctx.sendCommand({ type: "expansion_action", action: "commit" })}
@@ -104,7 +118,30 @@ export function DeepanoStageCapsule(props: {
         </View>
       </If>
 
-      <If when={Boolean(st().preemptionNotice)}>
+      <If when={Boolean(st().pendingInterruptConfirm)}>
+        <View
+          testID="deepano-capsule-confirm-interrupt"
+          class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-stage-amber-bg border border-stage-amber-border"
+        >
+          <Text class="text-warning text-xs font-medium">正在建图</Text>
+          <Button
+            testID="deepano-capsule-confirm-takeover"
+            onPress={() => void props.ctx.sendCommand({ type: "confirm_pending_interrupt" })}
+            class="px-1.5 py-0.5 rounded-full bg-stage-rose-bg border border-stage-rose-border"
+          >
+            <Text class="text-destructive text-xs font-semibold">确认接管</Text>
+          </Button>
+          <Button
+            testID="deepano-capsule-cancel-takeover"
+            onPress={() => void props.ctx.sendCommand({ type: "dismiss_pending_interrupt" })}
+            class="px-1 py-0.5"
+          >
+            <Text class="text-stage-muted text-xs">取消</Text>
+          </Button>
+        </View>
+      </If>
+
+      <If when={Boolean(st().preemptionNotice) && !st().pendingInterruptConfirm}>
         <View
           testID="deepano-capsule-preempted"
           class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-full bg-stage-amber-bg border border-stage-amber-border"

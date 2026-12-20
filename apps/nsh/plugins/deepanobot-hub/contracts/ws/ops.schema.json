@@ -40,10 +40,13 @@
       "required": ["mode"],
       "additionalProperties": false,
       "properties": {
-        "mode": { "enum": ["IDLE", "NAV", "FOLLOW", "MAP", "ROAM", "INTERACT", "MAPLESS_AVOID"] },
-        "strategy": { "enum": ["exhaustive", "reimpl", "manual"] },
+        "mode": { "enum": ["IDLE", "NAV", "FOLLOW", "MAP", "ROAM", "INTERACT", "MAPLESS_AVOID", "ESTOP"] },
+        "strategy": { "enum": ["exhaustive", "reimpl", "manual", "fast", "fine"] },
         "variant": { "type": "string" },
         "params": { "type": "object" },
+        "abort_tx": { "type": "boolean" },
+        "expected_tx_id": { "type": "string", "maxLength": 128 },
+        "falldown_guard": { "type": "boolean" },
         "force_takeover": { "type": "boolean" },
         "confirm_interrupt_task": { "type": "boolean" }
       },
@@ -56,6 +59,7 @@
       "properties": {
         "speed_gear": { "enum": ["gentle", "standard", "agile", "high"] },
         "wake_auto_turn_enabled": { "type": "boolean" },
+        "unlocalized_reloc_policy": { "enum": ["passive_only", "spin_only", "spin_and_roam"] },
         "mcp_groups": {
           "type": "object",
           "additionalProperties": false,
@@ -127,6 +131,22 @@
         "confirm_interrupt_task": { "type": "boolean" }
       }
     },
+    "slam.relocalize_auto": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_roam_once": { "type": "boolean" },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "slam.relocalize_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string", "maxLength": 128 }
+      }
+    },
     "slam.expansion.confirm": {
       "type": "object",
       "required": ["proposal_id"],
@@ -149,7 +169,7 @@
       "required": ["preempted_client_id", "new_holder_client_id"],
       "properties": {
         "preempted_client_id": { "type": "string", "minLength": 1 },
-        "new_holder_client_id": { "type": "string", "minLength": 1 },
+        "new_holder_client_id": { "type": "string" },
         "robot_id": { "type": "string" }
       }
     }

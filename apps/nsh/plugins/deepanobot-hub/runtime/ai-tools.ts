@@ -94,7 +94,7 @@ export function buildDeepanoHubTaskTools(deps: {
         const args = raw as { place?: string; x?: number; y?: number };
         const robot = requireRobotTarget();
         if (typeof args.place === "string" && args.place.trim()) {
-          const res = await deps.ws!.rpc("robot.places.goto", { name: args.place.trim() }, { target: robot.id });
+          const res = await deps.ws!.rpc("robot.nav.goto", { place: args.place.trim() }, { target: robot.id });
           return jsonResult(res);
         }
         if (typeof args.x === "number" && typeof args.y === "number") {

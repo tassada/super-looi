@@ -6,6 +6,7 @@ import type { PluginViewContext, StageDrawerDetent } from "../../../ui/plugins/u
 import {
   deriveCompanionHttpUrl,
   getActiveRobot,
+  isRobotMappingMode,
   type DeepanoHubCommand,
   type DeepanoHubState,
   type HubSpeedGear,
@@ -55,7 +56,7 @@ export function DeepanoStageDrawer(props: {
                       ...(m().id === "MAP" ? { strategy: "manual" } : {}),
                     })
                   }
-                  class={`flex-1 py-2 rounded-xl border items-center ${mode().includes(m().id) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
+                  class={`flex-1 py-2 rounded-xl border items-center ${(m().id === "MAP" ? isRobotMappingMode(mode()) : mode().includes(m().id)) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
                 >
                   <Text class="text-stage-fg text-xs font-semibold">{m().label}</Text>
                 </Button>
@@ -119,7 +120,7 @@ export function DeepanoStageDrawer(props: {
                         ...(m().id === "MAP" ? { strategy: "manual" } : {}),
                       })
                     }
-                    class={`flex-1 py-1.5 rounded-xl border items-center ${mode().includes(m().id) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
+                    class={`flex-1 py-1.5 rounded-xl border items-center ${(m().id === "MAP" ? isRobotMappingMode(mode()) : mode().includes(m().id)) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
                   >
                     <Text class="text-stage-fg text-xs font-medium">{m().label}</Text>
                   </Button>

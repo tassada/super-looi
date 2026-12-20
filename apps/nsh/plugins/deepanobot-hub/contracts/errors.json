@@ -67,6 +67,7 @@
     "LEASE_HELD": { "category": "conflict", "http_status": 409, "retryable": false },
     "ACTIVE_STICK_PROTECTED": { "category": "conflict", "http_status": 409, "retryable": true },
     "BUSY_CRITICAL_TASK": { "category": "conflict", "http_status": 409, "retryable": false },
+    "ESTOP_ACTIVE": { "category": "conflict", "http_status": 409, "retryable": true },
     "HUMAN_RECENTLY_ACTIVE": { "category": "conflict", "http_status": 409, "retryable": true },
     "IDEMPOTENCY_CONFLICT": { "category": "conflict", "http_status": 409, "retryable": false },
     "TX_IN_PROGRESS": { "category": "conflict", "http_status": 409, "retryable": true },

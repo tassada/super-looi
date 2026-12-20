@@ -676,7 +676,7 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       assert.equal(tools.length, 4);
       const gotoTool = tools.find((t) => t.name === "deepanobot_goto")!;
       const res = await gotoTool.execute("tc-1", { place: "客厅" });
-      assert.deepEqual(res.details, { routed_op: "robot.places.goto", params: { name: "客厅" } });
+      assert.deepEqual(res.details, { routed_op: "robot.nav.goto", params: { place: "客厅" } });
     } finally {
       await plugin.stop();
       await hub.close();
@@ -1089,6 +1089,112 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       assert.equal(snapB.mapUid, "floor-b");
       assert.equal(snapB.dataUri, "data:image/png;base64,FLOOR_B");
       assert.equal(snapB.floorplan, null, "Floor B without floorplan MUST NOT inherit Floor A's floorplan!");
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
+  it("U01/U03/U05: sends abort_tx:true on mapping discard, syncs dsn_slam/map_uid, localizes ESTOP_ACTIVE & supports 1-tap BUSY_CRITICAL_TASK takeover", async () => {
+    const token = "u-state-align-tok";
+    const rpcCalls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    let rejectOnceBusy = true;
+    const hub = await startLoopbackHubServer(token, "ep-u01", (conn, msg) => {
+      if (msg.type === "rpc.req") {
+        const op = String(msg.op ?? "");
+        const params = (msg.params as Record<string, unknown>) ?? {};
+        rpcCalls.push({ op, params });
+        if (op === "robot.nav.goto" && rejectOnceBusy && params.confirm_interrupt_task !== true) {
+          rejectOnceBusy = false;
+          conn.send({
+            v: "1.0",
+            type: "rpc.res",
+            id: msg.id,
+            ok: false,
+            error: { code: "BUSY_CRITICAL_TASK", message: "Mapping active on another device" },
+          });
+          return;
+        }
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      }
+    });
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx, { reconnectBaseMs: 40 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h1",
+        label: "Hub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+
+      // robot.state with dsn_slam syncs expansionActive, activeTxId, activeMapUid and EXPLORE mode
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.state",
+        epoch: "ep-u01",
+        seq: 10,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          state: {
+            active_mode: "LIFELONG_EXPLORE_REIMPL",
+            guard_state: "NORMAL",
+            dsn_slam: { expansion_active: true, active_tx_id: "tx-exp-42", map_uid: "map-u1" },
+          },
+        },
+      });
+      await waitFor(() => harness.getState().expansionActive && harness.getState().activeTxId === "tx-exp-42");
+      assert.equal(harness.getState().activeMapUid, "map-u1");
+
+      // slam.status reads map_uid (not only active_map_uid)
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "slam.status",
+        epoch: "ep-u01",
+        seq: 11,
+        ts_ms: Date.now(),
+        data: { status: { map_uid: "map-u2", expansion_active: true, active_tx_id: "tx-exp-42" } },
+      });
+      await waitFor(() => harness.getState().activeMapUid === "map-u2");
+
+      // Discard during LIFELONG_EXPLORE_REIMPL MUST send robot.map_mode { mode: "IDLE", abort_tx: true, expected_tx_id: "tx-exp-42" }
+      rpcCalls.length = 0;
+      await plugin.handleCommand({ type: "expansion_action", action: "abort" });
+      assert.equal(rpcCalls.some((c) => c.op === "slam.expansion.abort"), false);
+      const abortCall = rpcCalls.find((c) => c.op === "robot.map_mode");
+      assert.ok(abortCall);
+      assert.equal(abortCall.params.mode, "IDLE");
+      assert.equal(abortCall.params.abort_tx, true);
+      assert.equal(abortCall.params.expected_tx_id, "tx-exp-42");
+
+      // lease.rejected ESTOP_ACTIVE localizes accurately (NOT "其他设备正在推摇杆中")
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "lease.rejected",
+        epoch: "ep-u01",
+        seq: 12,
+        ts_ms: Date.now(),
+        data: { robot_id: "x5-1", op: "robot.teleop", code: "ESTOP_ACTIVE" },
+      });
+      await waitFor(() => (harness.getState().preemptionNotice ?? "").includes("急停制动中"));
+
+      // BUSY_CRITICAL_TASK queues 1-tap confirm_pending_interrupt which retries with confirm_interrupt_task:true
+      await assert.rejects(() => plugin.handleCommand({ type: "nav_goto", x: 1.2, y: 0.4 }), /BUSY_CRITICAL_TASK/);
+      assert.ok(harness.getState().pendingInterruptConfirm);
+      rpcCalls.length = 0;
+      await plugin.handleCommand({ type: "confirm_pending_interrupt" });
+      assert.equal(harness.getState().pendingInterruptConfirm, null);
+      const takeoverCall = rpcCalls.find((c) => c.op === "robot.nav.goto");
+      assert.ok(takeoverCall);
+      assert.equal(takeoverCall.params.confirm_interrupt_task, true);
     } finally {
       await plugin.stop();
       await hub.close();

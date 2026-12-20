@@ -12,6 +12,7 @@ import {
   DEEPANOBOT_HUB_PLUGIN_ID,
   getActiveFloorLabel,
   getActiveRobot,
+  isRobotMappingMode,
   isVoiceEstopText,
   normalizeHubWsUrl,
   normalizeSha256Hex,
@@ -120,7 +121,9 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     quotaMapBytes: 800_000_000,
     maxMaps: 4,
     expansionActive: false,
+    activeTxId: "",
     pendingProposal: null,
+    pendingInterruptConfirm: null,
     mapSnapshot: null,
     qrTarget,
     lastEstopMs: null,
@@ -488,8 +491,25 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "set_mode": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        this.ctx.setState((prev) => (prev.preemptionNotice ? { ...prev, preemptionNotice: null } : prev));
-        return this.ws.rpc("robot.map_mode", { mode: cmd.mode, ...(cmd.strategy ? { strategy: cmd.strategy } : {}) }, { target });
+        this.ctx.setState((prev) =>
+          prev.preemptionNotice || prev.pendingInterruptConfirm
+            ? { ...prev, preemptionNotice: null, pendingInterruptConfirm: null }
+            : prev,
+        );
+        return this.runInterruptibleRpc(
+          cmd,
+          `切换至 ${cmd.mode}`,
+          () =>
+            this.ws!.rpc(
+              "robot.map_mode",
+              {
+                mode: cmd.mode,
+                ...(cmd.strategy ? { strategy: cmd.strategy } : {}),
+                ...(cmd.confirmInterrupt ? { confirm_interrupt_task: true } : {}),
+              },
+              { target },
+            ),
+        );
       }
       case "set_speed": {
         if (!this.ws || !target) throw new Error("未连接机器人");
@@ -499,7 +519,21 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "follow_person": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        return this.ws.rpc("robot.activity", { activity: "FOLLOW", person_id: cmd.personId, person_name: cmd.personName }, { target });
+        return this.runInterruptibleRpc(
+          cmd,
+          `跟随 ${cmd.personName}`,
+          () =>
+            this.ws!.rpc(
+              "robot.activity",
+              {
+                activity: "FOLLOW",
+                person_id: cmd.personId,
+                person_name: cmd.personName,
+                ...(cmd.confirmInterrupt ? { confirm_interrupt_task: true } : {}),
+              },
+              { target },
+            ),
+        );
       }
       case "teleop_vector": {
         const uLin = Math.max(-1, Math.min(1, cmd.speed / 127));
@@ -520,8 +554,19 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         return this.refreshMaps();
       case "switch_map": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        const r = await this.ws.rpc("slam.maps.switch", { map_uid: cmd.mapUid }, { target });
-        // Immediately clear previous floor's snapshot to prevent cross-floor ghost overlays
+        const r = await this.runInterruptibleRpc(
+          cmd,
+          "切换楼层地图",
+          () =>
+            this.ws!.rpc(
+              "slam.maps.switch",
+              {
+                map_uid: cmd.mapUid,
+                ...(cmd.confirmInterrupt ? { confirm_interrupt_task: true } : {}),
+              },
+              { target },
+            ),
+        );
         this.ctx.setState((prev) => ({
           ...prev,
           activeMapUid: cmd.mapUid,
@@ -536,22 +581,30 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "expansion_action": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        const inMapMode = String(robot?.activeMode ?? "").toUpperCase().includes("MAP");
+        const inMapMode = isRobotMappingMode(robot?.activeMode);
+        const txId = st.activeTxId.trim();
         if (cmd.action === "commit") {
-          // ICD §2.2: in MAP mode switch to NAV for atomic commit; only call bare expansion.commit when paused in IDLE.
           if (!inMapMode) {
             await this.ws.rpc("slam.expansion.commit", {}, { target });
           }
-          const r = await this.ws.rpc("robot.map_mode", { mode: "NAV" }, { target });
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
+          const r = await this.ws.rpc(
+            "robot.map_mode",
+            { mode: "NAV", ...(txId ? { expected_tx_id: txId } : {}) },
+            { target },
+          );
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "" }));
           return r;
         }
         if (cmd.action === "abort") {
           if (!inMapMode) {
             await this.ws.rpc("slam.expansion.abort", {}, { target });
           }
-          const r = await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false }));
+          const r = await this.ws.rpc(
+            "robot.map_mode",
+            { mode: "IDLE", abort_tx: true, ...(txId ? { expected_tx_id: txId } : {}) },
+            { target },
+          );
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "" }));
           return r;
         }
         const op = `slam.expansion.${cmd.action}`;
@@ -567,12 +620,62 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "nav_goto": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        return this.ws.rpc("robot.nav.goto", { x: cmd.x, y: cmd.y }, { target });
+        return this.runInterruptibleRpc(
+          cmd,
+          "指点导航",
+          () =>
+            this.ws!.rpc(
+              "robot.nav.goto",
+              {
+                x: cmd.x,
+                y: cmd.y,
+                ...(cmd.confirmInterrupt ? { confirm_interrupt_task: true } : {}),
+              },
+              { target },
+            ),
+        );
       }
       case "nav_cancel": {
         if (!this.ws || !target) throw new Error("未连接机器人");
         return this.ws.rpc("robot.nav.cancel", { reason: "plugin_cancel" }, { target });
       }
+      case "confirm_pending_interrupt": {
+        const pending = st.pendingInterruptConfirm;
+        this.ctx.setState((prev) => ({ ...prev, pendingInterruptConfirm: null, preemptionNotice: null }));
+        if (!pending) return { ok: false };
+        return this.handleCommand(pending.command);
+      }
+      case "dismiss_pending_interrupt": {
+        this.ctx.setState((prev) => ({ ...prev, pendingInterruptConfirm: null, preemptionNotice: null }));
+        return { ok: true };
+      }
+    }
+  }
+
+  private async runInterruptibleRpc<T>(
+    cmd: Extract<DeepanoHubCommand, { readonly type: "set_mode" | "follow_person" | "switch_map" | "nav_goto" }>,
+    label: string,
+    exec: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await exec();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("[BUSY_CRITICAL_TASK]") && !cmd.confirmInterrupt) {
+        this.ctx.setState((prev) => ({
+          ...prev,
+          preemptionNotice: "另一设备正在建图，点确认接管",
+          pendingInterruptConfirm: {
+            label,
+            command: { ...cmd, confirmInterrupt: true },
+          },
+        }));
+      } else if (msg.includes("[ESTOP_ACTIVE]")) {
+        this.ctx.setState((prev) => ({ ...prev, preemptionNotice: "急停制动中，即将自动恢复" }));
+      } else if (msg.includes("[TX_IN_PROGRESS]")) {
+        this.ctx.setState((prev) => ({ ...prev, preemptionNotice: "正在保存地图，请稍候" }));
+      }
+      throw err;
     }
   }
 
@@ -597,7 +700,9 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       activeMapUid: "",
       totalMapBytes: 0,
       expansionActive: false,
+      activeTxId: "",
       pendingProposal: null,
+      pendingInterruptConfirm: null,
       mapSnapshot: null,
     }));
   }
@@ -640,10 +745,27 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   private applySnapshot(snap: Record<string, unknown>): void {
     const activeId = typeof snap.active_robot_id === "string" ? snap.active_robot_id : null;
     const robots = mapRobotsFromSnapshot(snap.robots, activeId);
+    const rawList = Array.isArray(snap.robots) ? (snap.robots as Array<Record<string, unknown>>) : [];
+    const activeRaw = rawList.find((r) => String(r?.id ?? "") === (activeId ?? robots[0]?.id ?? ""));
+    const activeState = activeRaw?.state && typeof activeRaw.state === "object"
+      ? (activeRaw.state as Record<string, unknown>)
+      : null;
+    const activeDsn = activeState?.dsn_slam && typeof activeState.dsn_slam === "object"
+      ? (activeState.dsn_slam as Record<string, unknown>)
+      : null;
     this.ctx.setState((prev) => ({
       ...prev,
       robots,
       activeRobotId: activeId ?? prev.activeRobotId ?? robots[0]?.id ?? null,
+      ...(activeDsn && typeof activeDsn.expansion_active === "boolean"
+        ? { expansionActive: activeDsn.expansion_active }
+        : {}),
+      ...(activeDsn && typeof activeDsn.active_tx_id === "string"
+        ? { activeTxId: activeDsn.active_tx_id }
+        : {}),
+      ...(activeDsn && typeof activeDsn.map_uid === "string" && activeDsn.map_uid
+        ? { activeMapUid: activeDsn.map_uid }
+        : {}),
     }));
     this.syncContextSlice();
   }
@@ -660,21 +782,36 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     if (topic === "robot.state" && typeof data.robot_id === "string" && data.state && typeof data.state === "object") {
       const rid = data.robot_id;
       const st = data.state as Record<string, unknown>;
-      this.ctx.setState((prev) => ({
-        ...prev,
-        robots: prev.robots.map((r) =>
-          r.id === rid
-            ? {
-                ...r,
-                activeMode: String(st.active_mode ?? r.activeMode),
-                guardState: String(st.guard_state ?? r.guardState),
-                batteryPct: typeof st.battery_pct === "number" ? Math.round(st.battery_pct) : r.batteryPct,
-                estop: typeof st.estop === "boolean" ? st.estop : r.estop,
-                companionPermitted: typeof st.companion_permitted === "boolean" ? st.companion_permitted : r.companionPermitted,
-              }
-            : r,
-        ),
-      }));
+      const dsn =
+        st.dsn_slam && typeof st.dsn_slam === "object" && !Array.isArray(st.dsn_slam)
+          ? (st.dsn_slam as Record<string, unknown>)
+          : null;
+      this.ctx.setState((prev) => {
+        const isActive = (prev.activeRobotId ?? prev.robots[0]?.id ?? "") === rid;
+        const nextUid = dsn && typeof dsn.map_uid === "string" && dsn.map_uid ? dsn.map_uid : "";
+        return {
+          ...prev,
+          robots: prev.robots.map((r) =>
+            r.id === rid
+              ? {
+                  ...r,
+                  activeMode: String(st.active_mode ?? r.activeMode),
+                  guardState: String(st.guard_state ?? r.guardState),
+                  batteryPct: typeof st.battery_pct === "number" ? Math.round(st.battery_pct) : r.batteryPct,
+                  estop: typeof st.estop === "boolean" ? st.estop : r.estop,
+                  companionPermitted: typeof st.companion_permitted === "boolean" ? st.companion_permitted : r.companionPermitted,
+                }
+              : r,
+          ),
+          ...(isActive && dsn && typeof dsn.expansion_active === "boolean"
+            ? { expansionActive: dsn.expansion_active }
+            : {}),
+          ...(isActive && dsn && typeof dsn.active_tx_id === "string"
+            ? { activeTxId: dsn.active_tx_id }
+            : {}),
+          ...(isActive && nextUid ? { activeMapUid: nextUid } : {}),
+        };
+      });
       return;
     }
     if (topic === "robot.connection" && typeof data.robot_id === "string") {
@@ -699,8 +836,14 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       return;
     }
     if (topic === "slam.status") {
-      const inner = (data.status && typeof data.status === "object" ? (data.status as Record<string, unknown>) : data);
-      const nextUid = typeof inner.active_map_uid === "string" && inner.active_map_uid ? inner.active_map_uid : "";
+      const wrap = data.status && typeof data.status === "object" ? (data.status as Record<string, unknown>) : data;
+      const inner = wrap.status && typeof wrap.status === "object" ? (wrap.status as Record<string, unknown>) : wrap;
+      const nextUid =
+        typeof inner.map_uid === "string" && inner.map_uid
+          ? inner.map_uid
+          : typeof inner.active_map_uid === "string" && inner.active_map_uid
+            ? inner.active_map_uid
+            : "";
       let mapSwitched = false;
       this.ctx.setState((prev) => {
         if (nextUid && prev.mapSnapshot?.mapUid && prev.mapSnapshot.mapUid !== nextUid) {
@@ -711,6 +854,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           ...(nextUid ? { activeMapUid: nextUid } : {}),
           ...(mapSwitched ? { mapSnapshot: null, pendingProposal: null } : {}),
           ...(typeof inner.expansion_active === "boolean" ? { expansionActive: inner.expansion_active } : {}),
+          ...(typeof inner.active_tx_id === "string" ? { activeTxId: inner.active_tx_id } : {}),
         };
       });
       if (mapSwitched && this.ctx.getState().stageMode === "S4") {
@@ -732,8 +876,15 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     if (topic === "lease.rejected" && data.op === "robot.teleop") {
       this.ws?.stopTeleop(false);
+      const code = String(data.code ?? "");
       const notice =
-        data.code === "BUSY_CRITICAL_TASK" ? "正在建图中，请先完成或确认中断" : "其他设备正在推摇杆中";
+        code === "ESTOP_ACTIVE"
+          ? "急停制动中，即将自动恢复"
+          : code === "TX_IN_PROGRESS"
+            ? "正在保存地图，请稍候"
+            : code === "BUSY_CRITICAL_TASK"
+              ? "正在建图中，请先完成或确认中断"
+              : "其他设备正在推摇杆中";
       this.ctx.setState((prev) => ({
         ...prev,
         preemptionNotice: notice,
