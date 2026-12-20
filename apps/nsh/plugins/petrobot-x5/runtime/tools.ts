@@ -207,7 +207,6 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       return {
         ok: res.ok,
         places: res.places,
-        ai_furniture: res.ai_furniture,
         keepout_enforced: false,
       };
     }
@@ -216,7 +215,6 @@ export function createPetRobotTools(deps: PetRobotToolDeps): {
       ok: true,
       legacy_fallback: true,
       places: world?.place_entries ?? (world?.places ?? []).map((name) => ({ name })),
-      ai_furniture: [],
       keepout_enforced: false,
     };
   };

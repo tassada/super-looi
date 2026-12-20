@@ -468,7 +468,6 @@ function createHarness(options?: {
               db_fingerprint: "fp_abc123",
               keepout_enforced: false,
               places_count: livePlaces.length,
-              ai_furniture_count: 1,
             }),
         };
       }
@@ -481,7 +480,6 @@ function createHarness(options?: {
               JSON.stringify({
                 ok: true,
                 places: livePlaces,
-                ai_furniture: [{ name: "沙发", category: "furniture", x: 1.5, y: 0.2 }],
                 keepout_enforced: false,
               }),
           };

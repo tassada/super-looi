@@ -120,14 +120,6 @@ export interface EbcPlaceEntry {
   readonly yaw: number;
 }
 
-export interface EbcFurnitureEntry {
-  readonly id?: string;
-  readonly name: string;
-  readonly category?: string;
-  readonly x?: number;
-  readonly y?: number;
-}
-
 export interface EbcPersonEntry {
   readonly id: string;
   readonly name: string;
@@ -196,7 +188,6 @@ export interface EbcMapStatus {
   readonly is_empty_map?: boolean;
   readonly keepout_enforced?: boolean;
   readonly places_count?: number;
-  readonly ai_furniture_count?: number;
 }
 
 export interface EbcNavGoalState {
@@ -314,7 +305,6 @@ export interface EbcHardwareCapabilities {
 export interface EbcPlacesResponse {
   readonly ok: boolean;
   readonly places: readonly EbcPlaceEntry[];
-  readonly ai_furniture: readonly EbcFurnitureEntry[];
   readonly keepout_enforced: boolean;
   readonly legacy_fallback?: boolean;
 }

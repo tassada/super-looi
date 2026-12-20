@@ -11,7 +11,6 @@ import {
   type EbcBodyEvent,
   type EbcCapabilities,
   type EbcControlLease,
-  type EbcFurnitureEntry,
   type EbcLeaseConflict,
   type EbcMapSnapshotResponse,
   type EbcMapStatus,
@@ -78,7 +77,6 @@ export interface EbcPlacesResult {
   readonly ok: boolean;
   readonly status: number;
   readonly places: readonly EbcPlaceEntry[];
-  readonly ai_furniture: readonly EbcFurnitureEntry[];
   readonly keepout_enforced: boolean;
 }
 
@@ -755,20 +753,15 @@ export class EbcClient {
         ok: false,
         status,
         places: [],
-        ai_furniture: [],
         keepout_enforced: false,
       };
     }
     const places = Array.isArray(body.places) ? (body.places as EbcPlaceEntry[]) : [];
-    const aiFurniture = Array.isArray(body.ai_furniture)
-      ? (body.ai_furniture as EbcFurnitureEntry[])
-      : [];
     return {
       supported: ok && (Array.isArray(body.places) || body.ok === true),
       ok: ok && body.ok !== false,
       status,
       places,
-      ai_furniture: aiFurniture,
       keepout_enforced: false,
     };
   }
