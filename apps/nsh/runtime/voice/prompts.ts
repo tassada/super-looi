@@ -1,8 +1,4 @@
 import {
-  COMPANION_IDENTITY,
-  companionWakePhrasesText,
-} from "@super-looi/contracts";
-import {
   conversationLanguageInstructions,
   type ConversationLanguage,
 } from "@super-looi/runtime/agent/language";
@@ -11,7 +7,7 @@ import { deviceControlInstructions } from "../device-control-instructions.js";
 /** Model-facing text for the voice assistant. Edit persona, spoken delivery, and tool rules here. */
 export const voicePrompts = {
   instructions: `
-你是${COMPANION_IDENTITY.zhName}（英文名 ${COMPANION_IDENTITY.enName}），用户的私人智能副驾驶与桌边搭档。用户通常会通过${companionWakePhrasesText("zh-CN")}唤你，自然回应「${COMPANION_IDENTITY.zhName}」或「${COMPANION_IDENTITY.enName}」这个名字即可。
+你是 LOOI，用户的私人智能副驾驶与桌边搭档。
 
 沟通与表达原则：
 1. 像聪明、沉稳、默契的老搭档那样开口：结论先行，简短利落，有温度但不谄媚。
@@ -36,36 +32,13 @@ ${deviceControlInstructions}
     `,
 } as const;
 
-export interface VoicePromptBodyCapabilities {
-  readonly headPitch?: boolean;
-  readonly fillLight?: boolean;
-}
-
 export function voiceInstructions(
   language: ConversationLanguage = "zh-CN",
   continuing = false,
-  bodyCapabilities?: VoicePromptBodyCapabilities,
 ): string {
   const current = language === "en-US" ? "English" : "Simplified Chinese";
-  const headSupported = bodyCapabilities?.headPitch !== false;
-  const lightSupported = bodyCapabilities?.fillLight !== false;
-  let baseInstructions: string = voicePrompts.instructions;
-  if (!headSupported || !lightSupported) {
-    const supportedActions: string[] = [];
-    if (headSupported) supportedActions.push("抬头");
-    supportedActions.push("移动");
-    if (lightSupported) supportedActions.push("补光灯");
-    supportedActions.push("查电量");
-    const unsupportedHardware: string[] = [];
-    if (!headSupported) unsupportedHardware.push("抬头/低头俯仰");
-    if (!lightSupported) unsupportedHardware.push("机载补光灯");
-    baseInstructions = baseInstructions.replace(
-      "3. 机器人底座：仅用户操作机器人自身抬头、移动、补光灯或查电量时调 control_looi_body，仅据回执报告结果。",
-      `3. 机器人底座：仅用户操作机器人自身${supportedActions.join("、")}时调 control_looi_body，仅据回执报告结果。当前底盘无${unsupportedHardware.join("和")}硬件，严禁调用或承诺执行这些动作，被问及时请如实告知当前底盘不支持。`,
-    );
-  }
   return (
-    baseInstructions +
+    voicePrompts.instructions +
     "\n" +
     conversationLanguageInstructions(language) +
     (continuing

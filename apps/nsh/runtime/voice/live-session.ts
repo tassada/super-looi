@@ -5,10 +5,6 @@ import { handleTurnEvent, publishHistory, enterSpeaking } from "./live-turn-even
 import { tick, scheduleTick, sendAudio, pauseTurnTimers, startIdleTimer, startAwaitingTimer, startUserSpeakingWatchdog, remainingSilenceMs, resumeWaiting, clearTimers } from "./live-tick.js";
 import type { LiveVoiceSessionOptions } from "./live-options.js";
 export type { LiveVoiceSessionOptions } from "./live-options.js";
-import {
-  COMPANION_IDENTITY,
-  companionPreviewGreeting,
-} from "@super-looi/contracts";
 import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import { type ConversationLanguage } from "@super-looi/runtime/agent/language";
@@ -29,14 +25,11 @@ const VOICE_INSTRUCTIONS_CACHE = new Map<string, string>();
 function cachedVoiceInstructions(
   language: ConversationLanguage,
   continuing: boolean,
-  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean },
 ): string {
-  const headKey = bodyCapabilities?.headPitch === false ? "0" : "1";
-  const lightKey = bodyCapabilities?.fillLight === false ? "0" : "1";
-  const key = `${language}:${continuing ? 1 : 0}:${headKey}${lightKey}`;
+  const key = `${language}:${continuing ? 1 : 0}`;
   let cached = VOICE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
-    cached = voiceInstructions(language, continuing, bodyCapabilities);
+    cached = voiceInstructions(language, continuing);
     VOICE_INSTRUCTIONS_CACHE.set(key, cached);
   }
   return cached;
@@ -188,7 +181,7 @@ class SessionRuntime implements VoiceSession {
     });
     this.renderedInstructions = this.renderInstructions();
     this.agent = new RealtimeAgent({
-      name: COMPANION_IDENTITY.enName,
+      name: "LOOI",
       instructions: this.renderedInstructions,
       tools: this.buildSessionTools(options.pluginVoiceTools),
     });
@@ -251,7 +244,6 @@ class SessionRuntime implements VoiceSession {
         setExpression: this.options.setExpression,
         expressionResolver: this.options.expressionResolver,
         controlBody: this.options.controlBody,
-        bodyCapabilities: this.options.bodyCapabilities,
         pluginTools,
         evaluateToolCall: this.options.evaluateVoiceToolCall,
         redactSecrets: this.options.redactSecrets,
@@ -540,7 +532,9 @@ class SessionRuntime implements VoiceSession {
   previewSample(): string {
     return (
       this.options.previewText?.trim() ||
-      companionPreviewGreeting(this.conversationLanguage)
+      (this.conversationLanguage === "en-US"
+        ? "Hi, I am LOOI. Let's start chatting."
+        : "你好，我是 LOOI。我们可以开始聊天了。")
     );
   }
 
@@ -554,7 +548,6 @@ class SessionRuntime implements VoiceSession {
     const base = cachedVoiceInstructions(
       this.conversationLanguage,
       this.continuingLanguage,
-      this.options.bodyCapabilities?.(),
     );
     this.renderedLanguage = this.conversationLanguage;
     this.renderedContinuing = this.continuingLanguage;

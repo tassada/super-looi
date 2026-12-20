@@ -727,6 +727,8 @@ export interface PluginWebSocketConnection {
   close(code?: number | null, reason?: string | null): Promise<void>;
   readonly closeCode?: number | null;
   readonly closeReason?: string | null;
+  readonly tlsPeerSha256?: string | null;
+  readonly droppedDataFrames?: number;
   dispose?(): void;
 }
 

@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import { AgentExecutionError, type PiAgentExecutor } from "@super-looi/runtime/agent";
 import { createMemoryTool } from "./memory-tool.js";
 import { formatLocalDate, isMemoryIndexPath, parseMemoryIndex } from "./memory.js";
@@ -51,7 +50,7 @@ export interface MemoryDreamSchedulerOptions {
 }
 
 function buildMemoryDreamSystemPrompt(memoryRoot: string): string {
-  return `你是${COMPANION_IDENTITY.zhName}的夜间个人记忆整理助手。本次任务只允许使用 memory 工具整理 ${memoryRoot} 下的 Markdown 记忆，严禁假定或虚构未读取到的事实。`;
+  return `你是 LOOI 的夜间个人记忆整理助手。本次任务只允许使用 memory 工具整理 ${memoryRoot} 下的 Markdown 记忆，严禁假定或虚构未读取到的事实。`;
 }
 
 export function buildMemoryDreamPrompt(today: string): string {

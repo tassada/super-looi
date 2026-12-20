@@ -291,10 +291,7 @@ export function startAwaitingTimer(this: SessionRuntime): void {
         this.resumeWaiting();
         return;
       }
-      if (this.options.protocol.providerId === "moss") {
-        // MOSS-Live is full-duplex and may legitimately choose not to reply to short fillers
-        // or ambient utterances; return to listening instead of terminating the session.
-        this.silenceSince = Date.now();
+      if (this.options.protocol.providerId === "moss" && Date.now() - this.silenceSince < MAX_TASK_KEEP_ALIVE_MS) {
         this.resumeWaiting();
         return;
       }

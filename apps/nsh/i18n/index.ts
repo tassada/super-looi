@@ -5,10 +5,12 @@ import "@formatjs/intl-pluralrules/locale-data/zh.js";
 import i18next from "i18next";
 import { pluginsEn, pluginsZh } from "./plugins-catalog";
 import { extraEn, extraZh } from "./extra-catalog";
+import { homeAndTraceEn, homeAndTraceZh } from "./home-and-trace-catalog";
 import { en, zh } from "./catalog";
 import { runtimeEn, runtimeZh } from "./runtime-catalog";
 import { tieredModelsEn, tieredModelsZh } from "./tiered-models-catalog";
 import { updatesEn, updatesZh } from "./updates-catalog";
+import { uxCraftEn, uxCraftZh } from "./ux-craft-catalog";
 
 export type AppLocale = "zh-CN" | "en-US";
 export type LanguagePreference = "system" | AppLocale;
@@ -16,9 +18,11 @@ export type MessageKey =
   | keyof typeof zh
   | keyof typeof runtimeZh
   | keyof typeof extraZh
+  | keyof typeof homeAndTraceZh
   | keyof typeof pluginsZh
   | keyof typeof tieredModelsZh
   | keyof typeof updatesZh
+  | keyof typeof uxCraftZh
   | "taskCount";
 
 export function resolveLocale(preference: LanguagePreference, systemLocale: string): AppLocale {
@@ -30,17 +34,21 @@ const zhResources: Record<string, string> = {
   ...zh,
   ...runtimeZh,
   ...extraZh,
+  ...homeAndTraceZh,
   ...pluginsZh,
   ...tieredModelsZh,
   ...updatesZh,
+  ...uxCraftZh,
 };
 const enResources: Record<string, string> = {
   ...en,
   ...runtimeEn,
   ...extraEn,
+  ...homeAndTraceEn,
   ...pluginsEn,
   ...tieredModelsEn,
   ...updatesEn,
+  ...uxCraftEn,
 };
 const zhDict = new Map<string, string>(Object.entries(zhResources));
 const enDict = new Map<string, string>(Object.entries(enResources));

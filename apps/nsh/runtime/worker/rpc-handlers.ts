@@ -44,8 +44,17 @@ export async function dispatchWorkerRpc(
     }
     case "permissions.openSettings": {
       const kind = String(params.kind ?? "");
-      if (kind === "calendar") return { opened: await server.calendarHost.openSettings() };
       if (kind === "exact_alarm") return { opened: server.scheduleHost.openExactAlarmSettings() };
+      if (
+        kind === "app" ||
+        kind === "calendar" ||
+        kind === "notification" ||
+        kind === "camera" ||
+        kind === "bluetooth" ||
+        kind === "microphone"
+      ) {
+        return { opened: await server.calendarHost.openSettings() };
+      }
       return { opened: false };
     }
 
@@ -201,29 +210,54 @@ export async function dispatchWorkerRpc(
     case "voice.interrupt":
       await voice.interrupt();
       return voice.snapshot();
-    case "voice.selectProvider":
+    case "voice.selectProvider": {
       await voice.selectProvider(params.providerId);
-      return voice.configuration();
-    case "voice.configure":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.configure": {
       await voice.configure(params.input);
-      return voice.configuration();
-    case "voice.clearCredentials":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.clearCredentials": {
       await voice.clearCredentials();
-      return voice.configuration();
-    case "voice.configureVoiceId":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.configureVoiceId": {
       await voice.configureVoiceId(params.voiceId);
-      return voice.configuration();
-    case "voice.setWakeEnabled":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.setWakeEnabled": {
       await voice.setWakeEnabled(Boolean(params.enabled));
-      return voice.configuration();
-    case "voice.setWakeAutoTurnEnabled":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.setWakeAutoTurnEnabled": {
       await voice.setWakeAutoTurnEnabled(Boolean(params.enabled));
-      return voice.configuration();
-    case "voice.setWakeAckMode":
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
+    case "voice.setWakeAckMode": {
       await voice.setWakeAckMode(params.mode);
-      return voice.configuration();
+      const config = voice.configuration();
+      emitEvent({ type: "voice.state", state: voice.snapshot(), config }, { urgent: true, coalesceKey: "voice.state" });
+      return config;
+    }
     case "voice.refreshWakeAck":
       await voice.refreshWakeAck();
+      emitEvent(
+        { type: "voice.state", state: voice.snapshot(), config: voice.configuration() },
+        { urgent: true, coalesceKey: "voice.state" },
+      );
       return voice.configuration();
     case "voice.setCascadedConfig":
       await voice.setCascadedConfig(params.patch);
@@ -305,7 +339,7 @@ export async function dispatchWorkerRpc(
     case "home.setSourceEnabled":
       await runtime.home.setSourceEnabled(params.sourceId, Boolean(params.enabled), action());
       await server.pushHomeSnapshot(true);
-      return runtime.home.configuration();
+      return runtime.home.connection();
     case "home.setApplianceLayout":
       runtime.home.setApplianceLayout(params.deviceId, params.layout);
       await server.pushHomeSnapshot(false);
@@ -366,19 +400,12 @@ export async function dispatchWorkerRpc(
       server.pushBodySnapshot();
       return { configuration: runtime.body.configuration(), status };
     }
-    case "body.scan": {
-      const rawMs = params.durationMs ?? params.action;
-      const ms = typeof rawMs === "number" && Number.isFinite(rawMs) ? rawMs : 8000;
-      const status = await runtime.body.scan(ms);
-      server.pushBodySnapshot();
-      return status;
-    }
-    case "body.x5Http":
-      return await runtime.body.requestX5Http(params.method, params.path, params.payload);
+    case "body.scan":
+      return await runtime.body.scan(action());
     case "body.connect": {
       const status = await runtime.body.connect(params.deviceId);
       server.pushBodySnapshot();
-      return { configuration: runtime.body.configuration(), status };
+      return status;
     }
     case "body.disconnect": {
       const status = await runtime.body.disconnect();

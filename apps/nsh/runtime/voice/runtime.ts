@@ -147,7 +147,6 @@ export class VoiceRuntime {
       setExpression: this.options.setExpression,
       expressionResolver: this.options.expressionResolver,
       controlBody: this.options.controlBody,
-      bodyCapabilities: this.options.bodyCapabilities,
       home: home && { runtime: home, references: new VoiceHomeReferences() },
       schedule: this.options.schedule?.(),
       pluginTools: this.options.pluginVoiceTools?.(),
@@ -559,6 +558,7 @@ export class VoiceRuntime {
       if (modelsDir) {
         this.options.audio.setCascadedConfig?.(
           JSON.stringify({
+            asrMode: cfg.asrMode,
             pausePreset: cfg.pausePreset,
             streamingEnabled: cfg.streamingSubtitleEnabled,
             senseVoiceDir: `${modelsDir}/sensevoice`,
@@ -1433,7 +1433,6 @@ export class VoiceRuntime {
         this.options.onConversationActivity?.();
       },
       controlBody: this.options.controlBody,
-      bodyCapabilities: this.options.bodyCapabilities,
       stopVoiceMotion: this.options.stopVoiceMotion,
       redactSecrets: this.options.redactSecrets,
       onAudioLevel: this.options.onAudioLevel,
@@ -2216,6 +2215,17 @@ export class VoiceRuntime {
   }
 
   private createCascadedAudioObserver(base: VoiceAudioPort): VoiceAudioPort {
+    const observeEvents = (events: readonly import("./types.js").CascadedAudioEvent[]) => {
+      for (const evt of events) {
+        if (evt.kind === "gate_degraded") {
+          this.updateCascadedStage({ gateDegradedReason: evt.reason || evt.stage || "gate.init" });
+        } else if (evt.kind === "speech_start") {
+          this.updateCascadedStage({ interrupted: false });
+        } else if (evt.kind === "streaming_partial" && evt.text.trim()) {
+          this.updateCascadedStage({ interrupted: false });
+        }
+      }
+    };
     return {
       requestPermission: () => base.requestPermission(),
       start: (capture) => base.start(capture),
@@ -2246,22 +2256,29 @@ export class VoiceRuntime {
         ? {
             drainCascadedEvents: () => {
               const events = base.drainCascadedEvents!();
-              for (const evt of events) {
-                if (evt.kind === "gate_degraded") {
-                  this.updateCascadedStage({ gateDegradedReason: evt.reason || evt.stage || "gate.init" });
-                } else if (evt.kind === "speech_start") {
-                  this.updateCascadedStage({ interrupted: false });
-                } else if (evt.kind === "streaming_partial" && evt.text.trim()) {
-                  this.updateCascadedStage({ interrupted: false });
-                }
-              }
+              observeEvents(events);
               return events;
+            },
+          }
+        : {}),
+      ...(base.pollCascadedTick
+        ? {
+            pollCascadedTick: () => {
+              const snap = base.pollCascadedTick!();
+              if (snap.events.length > 0) observeEvents(snap.events);
+              return snap;
             },
           }
         : {}),
       ...(base.prewarmLocalAsr ? { prewarmLocalAsr: () => base.prewarmLocalAsr!() } : {}),
       ...(base.transcribeLocal
         ? { transcribeLocal: (wavOrPcm: Uint8Array, sampleRate: number) => base.transcribeLocal!(wavOrPcm, sampleRate) }
+        : {}),
+      ...(base.awaitLocalAsr
+        ? { awaitLocalAsr: (utteranceId: string) => base.awaitLocalAsr!(utteranceId) }
+        : {}),
+      ...(base.cancelLocalAsr
+        ? { cancelLocalAsr: (utteranceId: string) => base.cancelLocalAsr!(utteranceId) }
         : {}),
       ...(base.takeLocalAsrMetrics
         ? { takeLocalAsrMetrics: () => base.takeLocalAsrMetrics!() }

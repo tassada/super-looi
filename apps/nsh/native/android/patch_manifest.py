@@ -179,29 +179,45 @@ def patch(data, orientation="landscape"):
         struct.pack_into("<I", updated, 4, len(updated))
         chunks[index] = bytes(updated)
 
-    # Inject <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent> into <queries>
-    # so Android 11+ (targetSdk 35) can discover and bind system/third-party TextToSpeech engines.
     has_tts_query = False
     queries_chunk_index = None
+    application_chunk_index = None
+    queries_depth = 0
     for index, chunk in enumerate(chunks):
-        if u16(chunk, 0) != 0x102:
+        ctype = u16(chunk, 0)
+        if ctype == 0x103:
+            if strings[u32(chunk, 20)] == "queries" and queries_depth > 0:
+                queries_depth -= 1
+            continue
+        if ctype != 0x102:
             continue
         el_name = strings[u32(chunk, 20)]
-        if el_name == "queries" and queries_chunk_index is None:
-            queries_chunk_index = index
-        elif el_name == "action":
+        if el_name == "queries":
+            queries_depth += 1
+            if queries_chunk_index is None:
+                queries_chunk_index = index
+        elif el_name == "application" and application_chunk_index is None:
+            application_chunk_index = index
+        elif el_name == "action" and queries_depth > 0:
             _, _, attrs = element_attrs(chunk)
             for attr in attrs:
                 if u32(attr, 0) == indices[ANDROID] and u32(attr, 4) == indices["name"] and attr[15] == 0x03 and u32(attr, 16) == indices[TTS_SERVICE_ACTION]:
                     has_tts_query = True
-    if queries_chunk_index is not None and not has_tts_query:
-        line_num = u32(chunks[queries_chunk_index], 8)
-        intent_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36, line_num, NO_INDEX, NO_INDEX, indices["intent"], 20, 20, 0, 0, 0, 0)
-        tts_attr = pack_attr(indices[ANDROID], indices["name"], indices[TTS_SERVICE_ACTION], 0x03, indices[TTS_SERVICE_ACTION])
-        action_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36 + 20, line_num, NO_INDEX, NO_INDEX, indices["action"], 20, 20, 1, 0, 0, 0) + tts_attr
-        action_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["action"])
-        intent_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["intent"])
-        chunks[queries_chunk_index + 1:queries_chunk_index + 1] = [intent_start, action_start, action_end, intent_end]
+    if not has_tts_query:
+        anchor_idx = queries_chunk_index if queries_chunk_index is not None else application_chunk_index
+        if anchor_idx is not None:
+            line_num = u32(chunks[anchor_idx], 8)
+            intent_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36, line_num, NO_INDEX, NO_INDEX, indices["intent"], 20, 20, 0, 0, 0, 0)
+            tts_attr = pack_attr(indices[ANDROID], indices["name"], indices[TTS_SERVICE_ACTION], 0x03, indices[TTS_SERVICE_ACTION])
+            action_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36 + 20, line_num, NO_INDEX, NO_INDEX, indices["action"], 20, 20, 1, 0, 0, 0) + tts_attr
+            action_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["action"])
+            intent_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["intent"])
+            if queries_chunk_index is not None:
+                chunks[queries_chunk_index + 1:queries_chunk_index + 1] = [intent_start, action_start, action_end, intent_end]
+            else:
+                queries_start = struct.pack("<HHIIIIIHHHHHH", 0x102, 16, 36, line_num, NO_INDEX, NO_INDEX, indices["queries"], 20, 20, 0, 0, 0, 0)
+                queries_end = struct.pack("<HHIIIII", 0x103, 16, 24, line_num, NO_INDEX, NO_INDEX, indices["queries"])
+                chunks[application_chunk_index:application_chunk_index] = [queries_start, intent_start, action_start, action_end, intent_end, queries_end]
 
     result = bytearray(data[:8] + b"".join(chunks))
     struct.pack_into("<I", result, 4, len(result))

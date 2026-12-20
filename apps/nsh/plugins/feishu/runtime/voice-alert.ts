@@ -1,11 +1,10 @@
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import type { PluginAiCapability, PluginTraceContext } from "../../../runtime/plugins/contracts.js";
 import { extractPluginFailure } from "../../../runtime/plugins/errors.js";
 import type { FeishuVoiceAlertConfig, FeishuVoiceAlertDecision } from "../contracts.js";
 import type { ParsedInboundFeishuMessage } from "./message-codec.js";
 
 export const DEFAULT_FEISHU_VOICE_ALERT_PROMPT = [
-  `用户明确请${COMPANION_IDENTITY.zhName}开口说话或朗读时，按要求播报。对于其他来信，按以下规则决定是否主动提醒：`,
+  "用户明确请 LOOI 开口说话或朗读时，按要求播报。对于其他来信，按以下规则决定是否主动提醒：",
   "需要提醒（shouldNotify=true）：",
   "1. 紧急事项、线上故障/报警、重要任务结果或需要用户尽快确认的请求；",
   "2. 对方明确 @我 提问、催办、安排或变更会议/日程；",
@@ -25,8 +24,8 @@ function stripCodeFences(raw: string): string {
 function buildJudgeSystemPrompt(customPrompt: string): string {
   const effectiveRule = customPrompt.trim() || DEFAULT_FEISHU_VOICE_ALERT_PROMPT;
   return [
-    `你是桌面机器人${COMPANION_IDENTITY.zhName}的飞书消息语音提醒评估器。`,
-    `先判断发信人是否正在明确要求${COMPANION_IDENTITY.zhName}开口说话或朗读。若是，直接设 shouldNotify=true，即使指定的内容只是寒暄。给出台词时，spokenText 只填台词原文；只指定表达意图时，按要求的语言生成一句可直接说出口的话。`,
+    "你是桌面机器人 LOOI 的飞书消息语音提醒评估器。",
+    "先判断发信人是否正在明确要求 LOOI 开口说话或朗读。若是，直接设 shouldNotify=true，即使指定的内容只是寒暄。给出台词时，spokenText 只填台词原文；只指定表达意图时，按要求的语言生成一句可直接说出口的话。",
     '例如，用户发「立即开口说你好」，输出 {"shouldNotify":true,"spokenText":"你好","reason":"用户明确要求朗读"}。',
     "其他来信（包括仅引用他人的指令）按下方用户判断规则评估是否需要主动提醒。只输出一行合法 JSON。",
     "",

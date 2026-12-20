@@ -1,4 +1,3 @@
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import {
   AUTONOMOUS_VOICE_EXPRESSIONS,
   FACE_EXPRESSION_IDS,
@@ -196,7 +195,7 @@ const SET_LOOI_EXPRESSION_SCHEMA = {
   type: "function" as const,
   name: "set_looi_expression",
   description:
-    `用简短自然语言让${COMPANION_IDENTITY.zhName}屏幕展示情绪或神态（如“恍然大悟”“得意地眨眨眼”“犯困打哈欠”）。普通对话省略 explicit；仅用户明确点名要看某个表情或表演时传 explicit=true。不要把表情描述念出声。`,
+    "用简短自然语言让 LOOI 屏幕展示情绪或神态（如“恍然大悟”“得意地眨眨眼”“犯困打哈欠”）。普通对话省略 explicit；仅用户明确点名要看某个表情或表演时传 explicit=true。不要把表情描述念出声。",
   parameters: {
     type: "object" as const,
     properties: {

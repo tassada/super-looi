@@ -2,17 +2,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-/** NSH 0.4's dev host only supports simulators. Device runs use its iOS package. */
 export async function runIosDevice({ binary, app, entry, device, env, config, probe }) {
   const identity = config.IOS_SIGN_IDENTITY ?? process.env.IOS_SIGN_IDENTITY;
   const profile = config.IOS_PROVISIONING_PROFILE ?? process.env.IOS_PROVISIONING_PROFILE;
   if (!identity || !profile) throw new Error("Set IOS_SIGN_IDENTITY and IOS_PROVISIONING_PROFILE in .env for iPhone device builds");
   const nshManifest = JSON.parse(readFileSync(resolve(app, "nsh.json"), "utf8"));
   const bundleId = config.IOS_BUNDLE_ID ?? process.env.IOS_BUNDLE_ID ?? nshManifest.id ?? "com.superlooi.app";
-  // Dev device runs go through `nsh package` (`--profile runner`), whose generated Cargo.toml
-  // defaults to single-threaded `lto = "fat"` + `codegen-units = 1` (~5 min every rebuild).
-  // Override via standard Cargo env vars for fast local iteration (~15-30s); set IOS_RELEASE_LTO=1
-  // when you explicitly want full fat-LTO release sizing on device.
   const deviceEnv = process.env.IOS_RELEASE_LTO === "1"
     ? env
     : {

@@ -3,8 +3,6 @@
  * Pure TypeScript contract definitions and type guards for the Super-LOOI architecture.
  */
 
-export * from "./companion-identity.js";
-
 export type Timestamp = string; // RFC 3339 formatted ISO string
 export type Id = string;
 export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;

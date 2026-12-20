@@ -197,8 +197,6 @@ test("MOSS-Live official handshake, negotiated PCM, playback receipts and tool c
   assert.deepEqual(protocol.encodePlaybackStopped?.({ responseId: "run-2", turnId: "", playedMs: 250, reason: "user_interrupt" }), {
     action: "playback.stopped", run_id: "run-2", turn_id: "", played_audio_ms: 250, reason: "user_interrupt",
   });
-
-  // Concurrent full-duplex input transcript with a newer turn number must NOT overwrite active response turn_id.
   assert.deepEqual(protocol.parseServerEvent({ action: "response.created", data: { run_id: "run-3", turn_id: "1" } }), {
     kind: "response_started", responseId: "run-3", turnId: "1",
   });

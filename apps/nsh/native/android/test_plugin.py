@@ -81,6 +81,7 @@ class AndroidPluginTest(unittest.TestCase):
             dev_tree = tree(dev_second)
             self.assertEqual(tree(dev_first), dev_tree)
             self.assertIn("screenOrientation(0x0101001e)=0", dev_tree)
+            self.assertIn('"android.intent.action.TTS_SERVICE"', dev_tree)
             extracted = next(line for line in dev_tree.splitlines() if "extractNativeLibs" in line)
             self.assertRegex(extracted, r"(?:true|0xffffffff)(?:\s|$)")
             self.assertNotIn("SuperLooiApplication", dev_tree)
@@ -107,15 +108,18 @@ class AndroidPluginTest(unittest.TestCase):
                 archive.writestr("lib/arm64-v8a/libonnxruntime.so", b"ort", compress_type=zipfile.ZIP_DEFLATED)
 
             rel_patched = root / "release-patched.apk"
+            rel_patched_second = root / "release-patched-second.apk"
             merge(rel_orig, rel_patched, "landscape")
+            merge(rel_patched, rel_patched_second, "landscape")
             rel_orig_tree = tree(rel_orig)
             rel_patched_tree = tree(rel_patched)
-
-            def without_orientation(text: str) -> str:
-                return "\n".join(line for line in text.splitlines() if "screenOrientation" not in line)
-
-            self.assertEqual(without_orientation(rel_orig_tree), without_orientation(rel_patched_tree))
+            self.assertEqual(rel_patched_tree, tree(rel_patched_second))
             self.assertIn("screenOrientation(0x0101001e)=0", rel_patched_tree)
+            self.assertIn('"android.intent.action.TTS_SERVICE"', rel_patched_tree)
+            self.assertEqual(
+                [line for line in rel_orig_tree.splitlines() if "extractNativeLibs" in line],
+                [line for line in rel_patched_tree.splitlines() if "extractNativeLibs" in line],
+            )
             self.assertNotIn("SuperLooiApplication", rel_patched_tree)
 
             with zipfile.ZipFile(rel_orig) as src, zipfile.ZipFile(rel_patched) as result:
@@ -195,8 +199,7 @@ class AndroidPluginTest(unittest.TestCase):
         )
 
         plugins_config = json.loads((app_dir / "native/plugins.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugins_config["orientation"], "landscape")
-        self.assertNotIn("android", plugins_config)
+        self.assertEqual(plugins_config, {"orientation": "landscape"})
 
         ios_plist = nsh_config["ios"]["infoPlist"]
         expected_orientations = [
@@ -209,6 +212,7 @@ class AndroidPluginTest(unittest.TestCase):
 
         cargo = tomllib.loads((app_dir / "Cargo.toml").read_text(encoding="utf-8"))
         meta = cargo["package"]["metadata"]["nsh"]
+        self.assertEqual(meta["ios"]["linkerArgs"], ["-Wl,-rpath,/usr/lib/swift"])
         self.assertEqual(meta["ios"]["infoPlist"], ios_plist)
 
         meta_android = meta["android"]
@@ -260,6 +264,32 @@ class AndroidPluginTest(unittest.TestCase):
         self.assertEqual(prov.get(f"{ANDROID_NS}exported"), "false")
         self.assertEqual(prov.get(f"{ANDROID_NS}authorities"), "${applicationId}.update-apk")
         self.assertEqual(prov.get(f"{ANDROID_NS}grantUriPermissions"), "true")
+
+    def test_tts_action_outside_queries_does_not_skip_queries_injection(self):
+        sdk = Path(os.environ.get("NSH_REAL_ANDROID_SDK", Path.home() / "Library/Android/sdk"))
+        tools = latest_build_tools(sdk)
+        jar = sdk / "platforms/android-35/android.jar"
+        self.assertTrue(jar.exists(), "Android plugin verification requires SDK 35")
+        with tempfile.TemporaryDirectory(prefix="looi-tts-scope-") as directory:
+            root = Path(directory)
+            res_dir = root / "res"
+            (res_dir / "values").mkdir(parents=True)
+            (res_dir / "values/strings.xml").write_text('<resources><string name="label">L</string></resources>')
+            manifest = root / "AndroidManifest.xml"
+            manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.superlooi.app">
+              <application android:label="@string/label">
+                <activity android:name="com.longbridge.nsh.AppActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+                <service android:name="com.example.FakeTts" android:exported="false"><intent-filter><action android:name="android.intent.action.TTS_SERVICE"/></intent-filter></service>
+              </application></manifest>''')
+            compiled = root / "resources.zip"
+            subprocess.run([str(tools / "aapt2"), "compile", "--dir", str(res_dir), "-o", str(compiled)], check=True, capture_output=True)
+            orig = root / "orig.apk"
+            subprocess.run([str(tools / "aapt2"), "link", "-o", str(orig), "-I", str(jar), "--manifest", str(manifest), str(compiled)], check=True, capture_output=True)
+            patched = root / "patched.apk"
+            merge(orig, patched, "landscape")
+            xml = subprocess.check_output([str(tools / "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", str(patched)], text=True)
+            self.assertIn("E: queries", xml)
+            self.assertGreaterEqual(xml.count('"android.intent.action.TTS_SERVICE"'), 2)
 
 
 if __name__ == "__main__":

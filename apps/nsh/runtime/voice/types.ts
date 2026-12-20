@@ -36,6 +36,14 @@ export interface CascadedAudioEvent {
   cancelled: boolean;
 }
 
+export interface CascadedTickSnapshot {
+  state: string;
+  error: string;
+  errorCode?: string;
+  queuedPlaybackMs: number;
+  events: CascadedAudioEvent[];
+}
+
 export interface VoiceAudioPort {
   requestPermission(): string;
   start(capture: boolean): void;
@@ -57,9 +65,12 @@ export interface VoiceAudioPort {
   takeWakeDoa?(wakeSeq: number): VoiceAudioStatusWakeDoa | null;
   setPlaybackGain?(gainLinear: number, rampMs?: number): void;
   drainCascadedEvents?(): CascadedAudioEvent[];
+  pollCascadedTick?(): CascadedTickSnapshot;
   prewarmLocalAsr?(): void;
   releaseCascadedModelMemory?(): Promise<void>;
   transcribeLocal?(wavOrPcm: Uint8Array, sampleRate: number): Promise<string>;
+  awaitLocalAsr?(utteranceId: string): Promise<string>;
+  cancelLocalAsr?(utteranceId: string): void;
   takeLocalAsrMetrics?(): string;
   speakSystemTts?(utteranceId: string, text: string, lang: string): void;
   stopSystemTts?(): void;
@@ -243,10 +254,6 @@ export interface VoiceRuntimeOptions {
       turn?: number;
     },
   ) => Promise<unknown>;
-  bodyCapabilities?: () => {
-    readonly headPitch?: boolean;
-    readonly fillLight?: boolean;
-  };
   stopVoiceMotion?: () => Promise<unknown>;
   redactSecrets?: (text: string) => string;
   onSessionEnd?: () => void;

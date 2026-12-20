@@ -1,4 +1,3 @@
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import type {
   Dispose,
   EffectScope,
@@ -109,7 +108,7 @@ function isMatchActivePhase(phase: WerewolfPhase): boolean {
 }
 
 const DIRECT_LOBBY_TRIGGER_RE =
-  /^(?:(?:(?:hey|hi)[\s,，]+)?(?:小嘀|xiaodi|looi|洛伊|露伊|法官)[\s,，:：]+)?天黑[\s,，、~～-]*请闭眼(?:吧|啦|呀|啊)?[.!?。！？~～]*$/iu;
+  /^(?:(?:hey[\s,，]+)?(?:looi|洛伊|露伊|法官)[\s,，:：]+)?天黑[\s,，、~～-]*请闭眼(?:吧|啦|呀|啊)?[.!?。！？~～]*$/iu;
 
 function isDirectLobbyTriggerPhrase(text: string): boolean {
   return DIRECT_LOBBY_TRIGGER_RE.test(text.trim());
@@ -507,7 +506,7 @@ export class WerewolfJudgePluginRuntime
       if (
         countdown &&
         channel === "voice" &&
-        /^(?:(?:小嘀|xiaodi|looi|洛伊)[\s,，]+)?(?:开始游戏|(?:start|begin)(?:\s+the)?\s+game)[.!?。！？]*$/iu.test(
+        /^(?:(?:looi|洛伊)[\s,，]+)?(?:开始游戏|(?:start|begin)(?:\s+the)?\s+game)[.!?。！？]*$/iu.test(
           text.trim(),
         )
       ) {
@@ -519,7 +518,7 @@ export class WerewolfJudgePluginRuntime
         this.engine.getPhase() === "lobby" &&
         !this.hostPaused &&
         this.spatialDirector.hasUsableSeatMap() &&
-        /^(?:(?:小嘀|xiaodi|looi|洛伊|法官)[\s,，]+)?(?:对齐\s*[1一]\s*号|align\s+seat\s*(?:1|one))[.!?。！？]*$/iu.test(
+        /^(?:(?:looi|洛伊|法官)[\s,，]+)?(?:对齐\s*[1一]\s*号|align\s+seat\s*(?:1|one))[.!?。！？]*$/iu.test(
           text.trim(),
         )
       ) {
@@ -2307,7 +2306,7 @@ export class WerewolfJudgePluginRuntime
     }> = {
       name: "werewolf_open_lobby",
       description:
-        `Immediately open the offline Werewolf party game setup lobby on ${COMPANION_IDENTITY.enName}'s stage (supports 6p_joy, 9p_standard, 12p_guard, 12p_idiot). When the user says "天黑请闭眼" or asks to open/play Werewolf, call this tool directly right away using saved defaults without asking for confirmation or clarifying player count, preset, or mode first. Resumes an in-progress match instead of overwriting it.`,
+        'Immediately open the offline Werewolf party game setup lobby on LOOI\'s stage (supports 6p_joy, 9p_standard, 12p_guard, 12p_idiot). When the user says "天黑请闭眼" or asks to open/play Werewolf, call this tool directly right away using saved defaults without asking for confirmation or clarifying player count, preset, or mode first. Resumes an in-progress match instead of overwriting it.',
       parametersJsonSchema: {
         type: "object",
         properties: {
@@ -2774,7 +2773,7 @@ export class WerewolfJudgePluginRuntime
         this.syncPublicState();
       }
       // An explicitly addressed question can still go to the judge.
-      return !/^(?:(?:hey|hi)[ ,，]+)?(?:小嘀|xiaodi|looi|洛伊|法官|judge)(?:[ ,，。！!？?]|请)/iu.test(clean);
+      return !/^(?:hey[ ,，]+)?(?:looi|洛伊|法官|judge)(?:[ ,，。！!？?]|请)/iu.test(clean);
     }).catch((error) => {
       if (!turn.listening.signal.aborted) {
         turn.failed = true;

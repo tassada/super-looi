@@ -35,7 +35,6 @@ export interface RunCascadedLlmTurnOptions {
   readonly continuingLanguage?: boolean;
   readonly history?: readonly VoiceConversationMessage[];
   readonly ambientContext?: string;
-  readonly bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean };
   readonly previousHomeChoices?: string;
   readonly pluginContextNote?: string;
   readonly turnWaterfallNote?: string;
@@ -122,17 +121,11 @@ function buildHistoryMessages(
 
 const BASE_INSTRUCTIONS_CACHE = new Map<string, string>();
 
-function cachedVoiceInstructions(
-  language: ConversationLanguage,
-  continuingLanguage?: boolean,
-  bodyCapabilities?: { readonly headPitch?: boolean; readonly fillLight?: boolean },
-): string {
-  const headKey = bodyCapabilities?.headPitch === false ? "0" : "1";
-  const lightKey = bodyCapabilities?.fillLight === false ? "0" : "1";
-  const key = `${language}:${continuingLanguage ? "1" : "0"}:${headKey}${lightKey}`;
+function cachedVoiceInstructions(language: ConversationLanguage, continuingLanguage?: boolean): string {
+  const key = `${language}:${continuingLanguage ? "1" : "0"}`;
   let cached = BASE_INSTRUCTIONS_CACHE.get(key);
   if (cached === undefined) {
-    cached = voiceInstructions(language, continuingLanguage, bodyCapabilities);
+    cached = voiceInstructions(language, continuingLanguage);
     BASE_INSTRUCTIONS_CACHE.set(key, cached);
   }
   return cached;
@@ -140,11 +133,7 @@ function cachedVoiceInstructions(
 
 function buildSystemPrompt(options: RunCascadedLlmTurnOptions): string {
   const parts: string[] = [
-    cachedVoiceInstructions(
-      options.language,
-      options.continuingLanguage,
-      options.bodyCapabilities,
-    ),
+    cachedVoiceInstructions(options.language, options.continuingLanguage),
     CASCADED_SPOKEN_ADDENDUM,
   ];
   const pushTrimmed = (value: string | undefined) => {
@@ -234,6 +223,8 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
   const rawModelSlot = options.vault.get("model");
   const overrideProviderId = options.llmOverride?.providerId ?? "";
   const overrideModelId = options.llmOverride?.modelId ?? "";
+  const resolvedMain = !options.llmOverride ? manager?.resolveTierPlan("main").candidates[0] : undefined;
+  const resolvedMainKey = resolvedMain ? `${resolvedMain.providerId}:${resolvedMain.modelId}` : "";
 
   const cached = resolutionCache.get(options.vault);
   if (
@@ -243,7 +234,8 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
     cached.catalog === catalog &&
     cached.explicitRegistry === explicitRegistry &&
     cached.overrideProviderId === overrideProviderId &&
-    cached.overrideModelId === overrideModelId
+    cached.overrideModelId === overrideModelId &&
+    (!resolvedMainKey || `${cached.selectionProviderId}:${cached.selectionModelId}` === resolvedMainKey)
   ) {
     const liveModel =
       manager || explicitRegistry
@@ -258,7 +250,10 @@ function resolveRegistryAndModel(options: RunCascadedLlmTurnOptions): {
     manager?.registry ??
     createLooiModelsRegistry(store, { catalog });
   const envelope = store.readEnvelope();
-  const selection = options.llmOverride ?? envelope.tiers?.main;
+  const selection =
+    options.llmOverride ??
+    envelope.tiers?.main ??
+    (resolvedMain ? { providerId: resolvedMain.providerId, modelId: resolvedMain.modelId } : undefined);
 
   if (!selection?.providerId || !selection?.modelId) {
     throw new CascadedStageError("llm.stream", "No active LLM model or cascaded LLM override is configured", { code: "ERR_LLM_UNCONFIGURED" });

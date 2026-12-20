@@ -1,22 +1,7 @@
-import { Clipboard, safeAreaInsets, Scroll, Text, View, windowSize, type JSX } from "nsh";
+import { safeAreaInsets, Scroll, Text, View, type JSX } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { t } from "../i18n";
-import { nativeErrorReason, uiMessage } from "../runtime/messages";
-
-/** Reads a trimmed non-empty secret from the clipboard and notifies on empty or native error. */
-export async function readClipboardSecret(
-  notify: (message: string) => void,
-): Promise<string | undefined> {
-  try {
-    const text = (await Clipboard.readText()).trim();
-    if (text) return text;
-    notify(uiMessage("voiceClipboardEmpty"));
-    return undefined;
-  } catch (error) {
-    notify(uiMessage("voiceClipboardReadError", { reason: nativeErrorReason(error) }));
-    return undefined;
-  }
-}
+import { UiIcon } from "./primitives/Icon";
 
 export interface ModelSegmentItem<T extends string = string> {
   value: T;
@@ -24,9 +9,11 @@ export interface ModelSegmentItem<T extends string = string> {
   testID?: string;
   ready?: boolean;
   showDot?: boolean;
+  dotTone?: "verified" | "warning" | "muted";
+  dotTestID?: string;
 }
 
-/** Compact semantic status pill used across text, voice, and decision headers. */
+/** Compact semantic status pill used across headers and inspectors. */
 export function ModelStatusBadge(props: {
   label: string;
   tone?: "verified" | "muted" | "warning";
@@ -53,7 +40,7 @@ export function ModelStatusBadge(props: {
   );
 }
 
-/** Single-row segmented control backed by NSH Tabs with a spring-animated card indicator. */
+/** Single-row recessed segmented control backed by NSH Tabs with a spring-animated card indicator. */
 export function ModelSegmentedTabs<T extends string = string>(props: {
   items: ReadonlyArray<ModelSegmentItem<T>>;
   value: T;
@@ -61,16 +48,22 @@ export function ModelSegmentedTabs<T extends string = string>(props: {
   accessibilityLabel: string;
   fullWidth?: boolean;
 }) {
+  const dotColorClass = (item: ModelSegmentItem<T>) => {
+    if (item.dotTone === "warning") return "bg-warning";
+    if (item.dotTone === "verified" || item.ready) return "bg-verified";
+    return "bg-subtle-text";
+  };
+
   return (
     <Tabs
       orientation="horizontal"
       accessibilityLabel={props.accessibilityLabel}
       class={
         props.fullWidth
-          ? "w-full h-11 flex-row items-center rounded-xl border border-border bg-muted px-1 gap-0.5 shrink-0"
-          : "h-11 flex-row items-center rounded-xl border border-border bg-muted px-1 gap-0.5 shrink-0"
+          ? "w-full h-11 flex-row items-center rounded-xl border border-deck-hairline bg-muted px-1 gap-0.5 shrink-0"
+          : "h-11 flex-row items-center rounded-xl border border-deck-hairline bg-muted px-1 gap-0.5 shrink-0"
       }
-      indicatorClass="inset-y-1 rounded-lg bg-card border border-border"
+      indicatorClass="inset-y-1 rounded-lg bg-deck-elevated border border-border"
     >
       <Each of={props.items} key={(item) => item.value}>
         {(item) => {
@@ -88,11 +81,8 @@ export function ModelSegmentedTabs<T extends string = string>(props: {
             >
               <If when={Boolean(item().showDot ?? item().ready)}>
                 <View
-                  class={
-                    item().ready
-                      ? "w-1.5 h-1.5 rounded-full bg-verified shrink-0"
-                      : "w-1.5 h-1.5 rounded-full bg-border shrink-0"
-                  }
+                  testID={item().dotTestID}
+                  class={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColorClass(item())}`}
                 />
               </If>
               <Text
@@ -176,43 +166,27 @@ export function ModelOptionGroup<T extends string = string>(props: {
   );
 }
 
-/** Adaptive provider source rail: 160pt warm-stone left column on landscape, horizontal strip on portrait. */
+/** Landscape-only compact 148pt recessed left provider source rail. */
 export function ModelSourceRail(props: {
   accessibilityLabel: string;
   children?: JSX.Element;
 }) {
   const insets = safeAreaInsets();
-  const wide = () => windowSize().width >= 600;
 
   return (
-    <If
-      when={wide()}
-      else={
-        <Scroll
-          horizontal={true}
-          scrollbar={false}
-          accessibilityLabel={props.accessibilityLabel}
-          class="shrink-0 bg-background border-b border-border"
-          contentClass="px-3 py-2 flex-row items-center gap-1.5"
-        >
-          {props.children}
-        </Scroll>
-      }
+    <View
+      accessibilityLabel={props.accessibilityLabel}
+      class="w-36 shrink-0 bg-background border-r border-border min-h-0"
     >
-      <View
-        accessibilityLabel={props.accessibilityLabel}
-        class="w-40 shrink-0 bg-background border-r border-border min-h-0"
+      <Scroll
+        class="flex-1 min-h-0"
+        scrollbar={false}
+        contentClass="p-2 gap-1"
+        contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
       >
-        <Scroll
-          class="flex-1 min-h-0"
-          scrollbar={false}
-          contentClass="p-2 gap-1"
-          contentStyle={{ paddingBottom: Math.max(12, insets().bottom) }}
-        >
-          {props.children}
-        </Scroll>
-      </View>
-    </If>
+        {props.children}
+      </Scroll>
+    </View>
   );
 }
 
@@ -225,7 +199,6 @@ export function ModelSourceItem(props: {
   active?: boolean;
   onPress: () => void;
 }) {
-  const wide = () => windowSize().width >= 600;
   const statusSummary = () => {
     if (props.active) return `${props.label}, ${t("inUse")}`;
     if (props.configured) return `${props.label}, ${t("credentialsSaved")}`;
@@ -239,16 +212,12 @@ export function ModelSourceItem(props: {
       accessibilityLabel={statusSummary()}
       onPress={() => props.onPress()}
       class={
-        wide()
-          ? props.selected
-            ? "w-full min-h-11 px-2.5 py-2 rounded-xl border border-border bg-card flex-row items-center justify-between gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-            : "w-full min-h-11 px-2.5 py-2 rounded-xl border border-transparent hover:bg-muted flex-row items-center justify-between gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-          : props.selected
-            ? "shrink-0 min-h-11 px-3 py-2 rounded-xl border border-border bg-card flex-row items-center gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-            : "shrink-0 min-h-11 px-3 py-2 rounded-xl border border-transparent bg-muted flex-row items-center gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+        props.selected
+          ? "w-full min-h-11 px-2.5 py-2 rounded-xl border border-border bg-card flex-row items-center justify-between gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          : "w-full min-h-11 px-2.5 py-2 rounded-xl border border-transparent hover:bg-muted flex-row items-center justify-between gap-1.5 transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       }
     >
-      <View class={wide() ? "flex-row items-center gap-2 flex-1 min-w-0" : "flex-row items-center gap-1.5"}>
+      <View class="flex-row items-center gap-2 flex-1 min-w-0">
         <View
           class={
             props.configured || props.active
@@ -259,12 +228,8 @@ export function ModelSourceItem(props: {
         <Text
           class={
             props.selected
-              ? wide()
-                ? "flex-1 min-w-0 text-foreground text-xs font-semibold"
-                : "text-foreground text-xs font-semibold"
-              : wide()
-                ? "flex-1 min-w-0 text-muted-foreground text-xs font-medium"
-                : "text-muted-foreground text-xs font-medium"
+              ? "flex-1 min-w-0 text-foreground text-xs font-semibold"
+              : "flex-1 min-w-0 text-muted-foreground text-xs font-medium"
           }
           style={{ numberOfLines: 1 }}
         >
@@ -272,7 +237,7 @@ export function ModelSourceItem(props: {
         </Text>
       </View>
       <If when={Boolean(props.active)}>
-        <Text class="text-verified text-xs font-semibold shrink-0">✓</Text>
+        <UiIcon name="check" size={13} tone="verified" strokeWidth={2.4} />
       </If>
     </Button>
   );

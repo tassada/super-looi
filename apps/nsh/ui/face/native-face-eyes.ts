@@ -15,13 +15,6 @@ import {
 } from "./native-face-motion";
 import { clamp, type TintPalette } from "./palette";
 
-/**
- * Exact concentric proportions sampled from the Deepano circular eye mark:
- * outer purple ring (1.000R) -> pure white sclera (0.664R) -> cyan-blue iris (0.449R)
- * with a white circular catchlight cut cleanly into the upper-left edge of the iris.
- * Max iris gaze travel (9, 8.5) keeps the catchlight fully inside the sclera ring
- * even at extreme diagonal gaze.
- */
 export const DEEPANO_EYE_GEOMETRY = {
   scleraRatio: 0.664,
   irisRatio: 0.449,
@@ -162,7 +155,6 @@ export function drawLocalOrbLayer(
     }
   }
 
-  // Deepano concentric circular eye: outer ring -> white sclera -> gaze-tracking cyan iris + upper-left white catchlight
   cx.fillStyle = palette.ring;
   fillLocalCircle(cx, radius);
 

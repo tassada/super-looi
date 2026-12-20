@@ -1,0 +1,117 @@
+{
+  "x-spdx-license": "CC0-1.0",
+  "cases": [
+    {
+      "id": "I01-legacy-flat-ack",
+      "desc": "Reject legacy flat ack frame",
+      "frame": { "type": "ack", "for": "robot.drive", "ok": true }
+    },
+    {
+      "id": "I02-unknown-type",
+      "desc": "Reject unknown envelope type",
+      "frame": { "v": "1.0", "type": "custom.foo", "data": {} }
+    },
+    {
+      "id": "I03-rpc-res-both-data-and-error",
+      "desc": "Reject rpc.res containing both data and error",
+      "frame": { "v": "1.0", "type": "rpc.res", "id": "r-1", "ok": true, "ts_ms": 1, "data": {}, "error": { "code": "INTERNAL_ERROR", "category": "internal", "http_status": 500, "retryable": false, "stage": "hub", "message": "x", "request_id": "1" } }
+    },
+    {
+      "id": "I04-rpc-res-ok-false-missing-error",
+      "desc": "Reject rpc.res with ok:false and missing error",
+      "frame": { "v": "1.0", "type": "rpc.res", "id": "r-1", "ok": false, "ts_ms": 1, "data": {} }
+    },
+    {
+      "id": "I05-teleop-mixed-norm-and-twist",
+      "desc": "Reject teleop mixing u_lin and vx_mps",
+      "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 1, "mono_ms": 10, "data": { "mode": "norm", "u_lin": 0.5, "u_ang": 0, "vx_mps": 0.2 } }
+    },
+    {
+      "id": "I06-teleop-empty-data",
+      "desc": "Reject empty teleop payload",
+      "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 1, "mono_ms": 10, "data": {} }
+    },
+    {
+      "id": "I07-teleop-out-of-range",
+      "desc": "Reject normalized teleop u_lin > 1",
+      "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 1, "mono_ms": 10, "data": { "mode": "norm", "u_lin": 1.5, "u_ang": 0 } }
+    },
+    {
+      "id": "I08-legacy-uppercase-event",
+      "desc": "Reject legacy uppercase event topic SLAM_NEW_AREA_PROPOSED",
+      "frame": { "v": "1.0", "type": "evt", "topic": "SLAM_NEW_AREA_PROPOSED", "epoch": "ep_1", "seq": 1, "ts_ms": 1, "data": {} }
+    },
+    {
+      "id": "I09-robot-state-missing-mono",
+      "desc": "Reject robot.state missing mandatory mono_ms",
+      "frame": { "v": "1.0", "type": "evt", "topic": "robot.state", "epoch": "ep_1", "seq": 1, "ts_ms": 1, "data": {} }
+    },
+    {
+      "id": "I10-legacy-monolith-slam-rpc",
+      "desc": "Reject deprecated monolithic robot.slam_rpc op",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-1", "op": "robot.slam_rpc", "params": { "op": "maps.list" } }
+    },
+    {
+      "id": "I11-device-id-colon-injection",
+      "desc": "Reject device_id containing colon separator",
+      "frame": { "v": "1.0", "type": "hello", "id": "h-1", "proto_range": ">=1.0 <2.0", "device_id": "bad:id", "client_kind": "mobile", "lane": "ctrl", "capabilities": [] }
+    },
+    {
+      "id": "I12-device-id-too-long",
+      "desc": "Reject device_id exceeding 32 chars",
+      "frame": { "v": "1.0", "type": "hello", "id": "h-1", "proto_range": ">=1.0 <2.0", "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "client_kind": "mobile", "lane": "ctrl", "capabilities": [] }
+    },
+    {
+      "id": "I13-invalid-lane",
+      "desc": "Reject unknown WS lane",
+      "frame": { "v": "1.0", "type": "hello", "id": "h-1", "proto_range": ">=1.0 <2.0", "device_id": "dev1", "client_kind": "mobile", "lane": "admin", "capabilities": [] }
+    },
+    {
+      "id": "I14-challenge-auth-missing-nonce",
+      "desc": "Reject auth_required:true challenge without nonce",
+      "frame": { "v": "1.0", "type": "challenge", "proto_ver": 1, "hub_id": "hub1", "epoch": "ep1", "auth_required": true, "schemes": ["hmac-sha256-v1"], "deadline_ms": 3000 }
+    },
+    {
+      "id": "I15-estop-extra-field",
+      "desc": "Reject unknown field on strict safety op robot.estop",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-1", "op": "robot.estop", "params": { "reason": "ok", "typo_flag": true } },
+      "op_schema": "robot.estop"
+    },
+    {
+      "id": "I16-map-mode-missing-strategy",
+      "desc": "Reject MAP mode without explicit strategy",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-2", "op": "robot.map_mode", "params": { "mode": "MAP" } },
+      "op_schema": "robot.map_mode"
+    },
+    {
+      "id": "I17-map-snapshot-hex-since-crc",
+      "desc": "Reject string since_crc in map_snapshot",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-3", "op": "robot.map_snapshot", "params": { "since_crc": "0x1234" } },
+      "op_schema": "robot.map_snapshot"
+    },
+    {
+      "id": "I18-policy-unknown-mcp-group",
+      "desc": "Reject unknown MCP group in robot.policy.update",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-4", "op": "robot.policy.update", "params": { "mcp_groups": { "unknown_group": true } } },
+      "op_schema": "robot.policy.update"
+    },
+    {
+      "id": "I19-new-area-legacy-field",
+      "desc": "Reject slam.new_area_proposed using legacy area_m2 instead of unknown_free_area_m2",
+      "frame": { "v": "1.0", "type": "evt", "topic": "slam.new_area_proposed", "epoch": "ep_1", "seq": 1, "ts_ms": 1, "data": { "proposal_id": "p1", "area_m2": 3.0, "map_uid": "m1" } },
+      "evt_schema": "evt.slam.new_area_proposed"
+    },
+    {
+      "id": "I20-relocalize-auto-extra-field",
+      "desc": "Reject unknown field on strict safety op slam.relocalize_auto",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-7", "op": "slam.relocalize_auto", "params": { "allow_roam_once": false, "typo_flag": true } },
+      "op_schema": "slam.relocalize_auto"
+    },
+    {
+      "id": "I21-step-move-dead-angle-rad",
+      "desc": "Reject removed dead angle_rad parameter on strict safety op robot.step_move",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "robot.step_move", "params": { "direction": "forward", "distance_m": 0.1, "angle_rad": 0.5 } },
+      "op_schema": "robot.step_move"
+    }
+  ]
+}

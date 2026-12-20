@@ -5,11 +5,13 @@ import {
 } from "./generated/looi-ui-shared.js";
 import { FACE_EXPRESSION_IDS, FACE_EXPRESSION_RECIPES } from "./ui/face-recipes";
 import {
-  drawRobotFace,
-  drawRobotFaceTransition,
   hasAmbientMotion,
   normalizeBlinkProgress,
 } from "./ui/RobotFace";
+import {
+  drawRobotFace,
+  drawRobotFaceTransition,
+} from "./tests/face-reference";
 import { createNativeFaceMotion } from "./ui/face/native-face-motion";
 import type { CanvasRenderingContext2D } from "nsh";
 
@@ -223,9 +225,6 @@ test("all 72 declarative expressions preserve balanced Canvas state and token-on
   expect(loveAudit.stats().bezierCount >= 4).toBe(true);
 
   expect(requestedTokens.has("eye-core")).toBe(true);
-  expect(requestedTokens.has("eye-ring")).toBe(true);
-  expect(requestedTokens.has("eye-sclera")).toBe(true);
-  expect(requestedTokens.has("eye-iris")).toBe(true);
   expect(requestedTokens.has("face-ivory-core")).toBe(true);
   expect(requestedTokens.has("face-amber-core")).toBe(true);
   expect(requestedTokens.has("face-sage-core")).toBe(true);

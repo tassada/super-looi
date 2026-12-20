@@ -1,4 +1,3 @@
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import { toOralPlainText } from "./hard-gate.js";
 import type {
   ProactiveAction,
@@ -85,9 +84,9 @@ function buildLlmSystemPrompt(event: ProactiveEvent, host: ProactiveHostState): 
       : "spokenText 必须是一句适合直接朗读的自然简体中文口语（不超过 55 字，禁止 Markdown、URL、字段名或代码符号）。";
 
   const lines = [
-    `你是桌面具身机器人${COMPANION_IDENTITY.zhName}的全局主动播报注意力裁判。`,
+    "你是桌面具身机器人 LOOI 的全局主动播报注意力裁判。",
     "目标：精准权衡打断收益（VoI）与打扰成本（CoI），只播报真正有信息增量或需要用户采取行动的事件，过滤寒暄、无变化巡检、重复通知和低价值噪音。",
-    `如果消息本身是发信人明确要求${COMPANION_IDENTITY.zhName}开口朗读或说话，直接返回 speak_now 并保留台词原意。`,
+    "如果消息本身是发信人明确要求 LOOI 开口朗读或说话，直接返回 speak_now 并保留台词原意。",
     "",
     "仅输出一行合法 JSON，严格遵守字段：",
     '{"action":"speak_now"|"speak_coalesced"|"visual_only"|"silent_record","spokenText":string,"followUpExpected":boolean,"expression":string,"reason":string}',
@@ -224,7 +223,7 @@ export async function evaluateSalience(input: {
           action: {
             type: "choice",
             instructions:
-              `Decide whether desktop robot ${COMPANION_IDENTITY.enName} should proactively interrupt the user aloud for this background event.`,
+              "Decide whether desktop robot LOOI should proactively interrupt the user aloud for this background event.",
             criteria: {
               speak_now: "Urgent, actionable ask, critical alert, or high-value finished result",
               speak_coalesced: "Worth saying aloud but can be bundled within 2.5s with similar events",

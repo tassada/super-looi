@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { COMPANION_IDENTITY, companionDefaultPersonaEn } from "@super-looi/contracts";
 
 export type RealtimeProviderId = "doubao" | "openai" | "moss" | (string & {});
 export type VoiceToolSchema = { type: "function"; name: string; description: string; parameters: Record<string, unknown> };
@@ -421,7 +420,8 @@ export function createOpenAiRealtimeProtocol(options: { instructions?: string; m
 export function createMossLiveProtocol(options: { instructions?: string; model?: string; baseUrl?: string; personaPrompt?: string } = {}): RealtimeProtocolAdapter {
   const model = options.model || "moss-live-1.1";
   const defaultPersonaPrompt =
-    options.personaPrompt || companionDefaultPersonaEn();
+    options.personaPrompt ||
+    "You are LOOI, a playful, warm, and capable desktop robot companion.";
   const truncatedPersonaPrompt = truncateUnicode(defaultPersonaPrompt, 8000);
   let pendingHandshake: {
     tools: VoiceToolSchema[];
@@ -596,9 +596,6 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
       const runId = string(data.run_id) || string(data.response_id) || string(object(data.response).id);
       const hasExplicitTurn = "turn_id" in data || "source_turn" in data || "turn" in data;
       const turnId = string(data.turn_id) || string(data.source_turn) || string(data.turn);
-      // Only response/output events own assistant playback turn state; concurrent
-      // full-duplex `input.*` user speech/transcript events carry their own input
-      // turn number and must never overwrite the active response's `currentTurnId`.
       const isOutputEvent = action.startsWith("response.") || action.startsWith("output.");
       if (isOutputEvent) {
         const isNewRun = Boolean(runId && runId !== currentRunId);
@@ -633,7 +630,7 @@ export function createMossLiveProtocol(options: { instructions?: string; model?:
             action: "session.update",
             session: {
               persona: {
-                name: COMPANION_IDENTITY.enName,
+                name: "LOOI",
                 prompt: truncatedPersonaPrompt,
               },
               instructions: truncateUnicode(pendingHandshake.instructions, 16000),

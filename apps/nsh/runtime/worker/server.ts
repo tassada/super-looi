@@ -37,9 +37,6 @@ declare const __looi_emit_event: (
   coalesceKey?: string,
 ) => void;
 declare const __looi_platform_os: string;
-declare const __looi_discover_x5_robots:
-  | ((port: number, hintHost: string, timeoutMs: number) => Promise<string>)
-  | undefined;
 
 export function emitEvent(
   event: RuntimeDeltaEvent,
@@ -115,29 +112,9 @@ export class WorkerRuntimeServer {
   constructor(private readonly bootOptions: { approvalMode?: "ask" | "local_auto" | "yolo" } = {}) {
     const platformOs = typeof __looi_platform_os === "string" ? __looi_platform_os : "macos";
 
-    const discoverX5Robots = async (
-      port: number,
-      hintHost: string,
-      timeoutMs: number,
-    ): Promise<string> => {
-      if (typeof __looi_discover_x5_robots !== "function") {
-        throw new Error("x5.discover: native __looi_discover_x5_robots bridge unavailable");
-      }
-      const targetPort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 18095;
-      const safeTimeout =
-        typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? Math.round(timeoutMs) : 5000;
-      const raw = await __looi_discover_x5_robots(targetPort, (hintHost || "").trim(), safeTimeout);
-      const envelope = JSON.parse(raw) as { value?: string; error?: string };
-      if (envelope.error) {
-        throw new Error(envelope.error);
-      }
-      return typeof envelope.value === "string" ? envelope.value : raw;
-    };
-
     this.runtime = new MobileRuntime(this.vault, () => {}, {
       platform: platformOs,
       connect: connectWorkerWebSocket,
-      discoverX5Robots,
       developmentPackages: createWorkerDevelopmentPackages(),
       onPluginUiLifecycle: (event) => {
         if (event.kind === "mounted") {
@@ -325,7 +302,6 @@ export class WorkerRuntimeServer {
         this.pushBodySnapshot();
         return receipt as any;
       },
-      bodyCapabilities: () => this.runtime.body.hardwareCapabilities(),
       stopVoiceMotion: async () => {
         await this.runtime.body.stopNonPluginMotion();
         this.pushBodySnapshot();
@@ -456,7 +432,9 @@ export class WorkerRuntimeServer {
 
     this.unsubs.push(
       this.runtime.workItems.subscribe((event) => {
-        const items = this.runtime.workItems.list();
+        const items = this.runtime.workItems
+          .list()
+          .map((item) => this.runtime.workItems.get(item.id) ?? item);
         const selected = this.uiContext.selectedWorkItemId
           ? this.runtime.workItems.get(this.uiContext.selectedWorkItemId)
           : undefined;
@@ -738,7 +716,9 @@ export class WorkerRuntimeServer {
       memoryDream: this.runtime.agent.memoryDreamSettings(),
       activeTasks: this.runtime.agent.activeTasks(),
       taskPage: this.runtime.agent.history.page(this.uiContext.taskPageOffset),
-      workItems: this.runtime.workItems.list(),
+      workItems: this.runtime.workItems
+        .list()
+        .map((item) => this.runtime.workItems.get(item.id) ?? item),
       schedule: this.runtime.schedule.snapshotSync(),
       scheduleExactAlarm: this.runtime.schedule.exactAlarmStatus(),
       pendingInteractions: this.runtime.schedule.pendingInteractions(),

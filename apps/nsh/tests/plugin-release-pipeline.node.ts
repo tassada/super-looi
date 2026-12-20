@@ -75,7 +75,6 @@ test("discoverOptionalPluginManifests discovers all 15 optional plugins and excl
     "gitlab",
     "mail",
     "orca-bridge",
-    "petrobot-x5",
     "provider-kimi",
     "provider-minimax",
     "provider-openai",

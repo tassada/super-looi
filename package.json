@@ -1,7 +1,7 @@
 {
   "name": "super-looi-monorepo",
   "license": "GPL-3.0-only",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "private": true,
   "description": "Super-LOOI: Clean-slate monorepo for embodied personal AI presence",
   "packageManager": "pnpm@9.15.9",
@@ -20,7 +20,8 @@
     "eval": "node --import tsx apps/nsh/evals/cli.ts",
     "eval:validate": "node --import tsx apps/nsh/evals/cli.ts validate",
     "eval:replay": "node --import tsx apps/nsh/evals/cli.ts run --mode replay --strict-digest",
-    "eval:perf": "node scripts/run-perf-evals.mjs"
+    "eval:perf": "node scripts/run-perf-evals.mjs",
+    "triage:issue": "node scripts/issue-triage.mjs"
   },
   "devDependencies": {
     "husky": "9",

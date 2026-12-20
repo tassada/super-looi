@@ -24,9 +24,6 @@ pub(super) fn resolve_ios_capture_policy(
         };
     }
     match (mode, wake_doa_enabled) {
-        // Prioritize Apple hardware VoiceProcessingIO (VPIO) AEC in Auto mode so full-duplex
-        // speaker playback never floods real-time models (e.g. MOSS-Live) with acoustic echo.
-        // Callers that explicitly want stereo DoA with software AEC3 can select AecMode::Software.
         (AecMode::Auto, _) => IosCapturePolicy {
             stereo_session: false,
             session_mode: "AVAudioSessionModeVoiceChat",

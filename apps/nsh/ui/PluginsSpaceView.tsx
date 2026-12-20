@@ -4,7 +4,7 @@ import type { PluginSnapshot } from "../generated/looi-runtime";
 import { t } from "../i18n";
 import { PLUGIN_CATEGORIES, type PluginCategory } from "../runtime/plugins/shared-types";
 import type { createAppStore } from "../store";
-import { ActionButton } from "./Controls";
+import { ActionButton, LoadingIndicator } from "./Controls";
 import {
   PluginCardUpdateMeta,
   PluginDetailUpdateBanner,
@@ -284,18 +284,12 @@ export function PluginsSpaceView(props: {
         class="flex-1 flex-col min-h-0 gap-2.5 bg-background"
         style={{ display: props.store.inspectedPluginId() ? "none" : "flex" }}
       >
-        {/* Search bar + Recessed category filter bar */}
+        {/* Search bar + Recessed category filter bar (clipped cleanly inside right safe area) */}
         <View
-          class={wide() ? "flex-row items-center gap-2.5 shrink-0 pt-2.5" : "gap-2.5 shrink-0"}
-          style={wide() ? { paddingLeft: 14 } : undefined}
+          class="flex-row items-center gap-2.5 shrink-0 pt-2.5"
+          style={{ paddingLeft: 14, paddingRight: rightPadding() + 14 }}
         >
-          <View
-            class={
-              wide()
-                ? "w-52 shrink-0 min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
-                : "min-h-11 rounded-xl border border-input bg-card px-3 flex-row items-center gap-2"
-            }
-          >
+          <View class="w-44 shrink-0 min-h-11 rounded-xl border border-input bg-card px-2.5 flex-row items-center gap-1.5">
             <PluginVectorIcon name="search" tone="muted" size={16} />
             <Input
               testID="plugin-search"
@@ -313,21 +307,20 @@ export function PluginsSpaceView(props: {
                 testID="plugin-search-clear"
                 hitSlop={6}
                 onPress={() => searchQuery.set("")}
-                class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                class="h-8 px-2.5 rounded-lg bg-muted items-center justify-center shrink-0 hover:bg-accent transition-colors duration-150 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <Text class="text-muted-foreground text-xs font-medium">{t("pluginClearSearch")}</Text>
               </Button>
             </If>
           </View>
 
-          <Scroll
-            horizontal={true}
-            scrollbar={false}
-            class={wide() ? "flex-1 min-w-0" : "shrink-0"}
-            contentClass="flex-row items-center"
-            contentStyle={wide() ? { paddingRight: rightPadding() + 14 } : undefined}
-          >
-            <View class="rounded-xl border border-border bg-muted p-1 flex-row items-center gap-0.5">
+          <View class="flex-1 min-w-0 rounded-xl border border-border bg-muted overflow-hidden">
+            <Scroll
+              horizontal={true}
+              scrollbar={false}
+              class="w-full"
+              contentClass="p-1 flex-row items-center gap-0.5"
+            >
               <Button
                 testID="plugin-category-all"
                 selected={selectedCategory() === "all"}
@@ -335,8 +328,8 @@ export function PluginsSpaceView(props: {
                 onPress={() => selectedCategory.set("all")}
                 class={
                   selectedCategory() === "all"
-                    ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                    : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                    ? "min-h-9 px-2 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                    : "min-h-9 px-2 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                 }
               >
                 <Text
@@ -360,8 +353,8 @@ export function PluginsSpaceView(props: {
                     onPress={() => selectedCategory.set(cat())}
                     class={
                       selectedCategory() === cat()
-                        ? "min-h-9 px-3 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
-                        : "min-h-9 px-3 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                        ? "min-h-9 px-2 rounded-lg border border-border bg-card items-center justify-center transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
+                        : "min-h-9 px-2 rounded-lg border border-transparent items-center justify-center hover:bg-accent transition-colors duration-120 motion-reduce:transition-none active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                     }
                   >
                     <Text
@@ -377,8 +370,8 @@ export function PluginsSpaceView(props: {
                   </Button>
                 )}
               </Each>
-            </View>
-          </Scroll>
+            </Scroll>
+          </View>
         </View>
 
         {/* Plugin cards grid */}
@@ -404,8 +397,28 @@ export function PluginsSpaceView(props: {
           <If
             when={filteredPlugins().length > 0}
             else={
-              <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2">
-                <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
+              <View class="rounded-2xl border border-border bg-card p-6 items-center justify-center gap-2.5">
+                <If
+                  when={!props.store.ready() && props.store.plugins().length === 0}
+                  else={
+                    <>
+                      <Text class="text-muted-foreground text-sm">{t("pluginNoMatch")}</Text>
+                      <If when={Boolean(searchQuery().trim()) || selectedCategory() !== "all"}>
+                        <ActionButton
+                          testID="plugin-clear-filters-btn"
+                          compact={true}
+                          label={t("pluginClearFiltersBtn")}
+                          onPress={() => {
+                            searchQuery.set("");
+                            selectedCategory.set("all");
+                          }}
+                        />
+                      </If>
+                    </>
+                  }
+                >
+                  <LoadingIndicator inline={true} label={t("pluginLoadingCatalog")} />
+                </If>
               </View>
             }
           >
@@ -425,9 +438,9 @@ export function PluginsSpaceView(props: {
                     testID={`plugin-${item().id}`}
                     accessibilityLabel={`${localizedPluginName(item(), locale())} · ${cardStatusText(item())}`}
                     onPress={() => props.store.setInspectedPluginId(item().id)}
-                    class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2.5 items-stretch justify-between hover:bg-muted active:bg-accent transition-colors duration-150 focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    class="min-w-0 rounded-2xl border border-border bg-card p-3.5 gap-2 items-stretch justify-between hover:bg-muted active:scale-[0.98] motion-reduce:active:scale-100 active:bg-accent transition duration-150 motion-reduce:transition-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   >
-                    <View class="gap-2 min-w-0">
+                    <View class="gap-1.5 min-w-0">
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                           <PluginLogo plugin={item()} size={36} />
@@ -443,7 +456,7 @@ export function PluginsSpaceView(props: {
                         </View>
                       </View>
 
-                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 2 }}>
+                      <Text class="text-muted-foreground text-xs" style={{ numberOfLines: 1 }}>
                         {localizedPluginSummary(item(), locale())}
                       </Text>
                     </View>

@@ -1,0 +1,115 @@
+{
+  "x-spdx-license": "CC0-1.0",
+  "cases": [
+    {
+      "id": "V01-challenge-auth",
+      "desc": "Server challenge requiring HMAC-SHA-256",
+      "frame": { "v": "1.0", "type": "challenge", "proto_ver": 1, "hub_id": "hub_x5_01", "epoch": "ep_001", "nonce": "0123456789abcdef0123456789abcdef", "auth_required": true, "schemes": ["hmac-sha256-v1"], "deadline_ms": 3000 }
+    },
+    {
+      "id": "V02-challenge-loopback",
+      "desc": "Loopback zero-token test challenge",
+      "frame": { "v": "1.0", "type": "challenge", "proto_ver": 1, "hub_id": "hub_local", "epoch": "ep_002", "auth_required": false, "schemes": [], "deadline_ms": 3000 }
+    },
+    {
+      "id": "V03-hello-hmac",
+      "desc": "Client hello with HMAC proof on ctrl lane",
+      "frame": { "v": "1.0", "type": "hello", "id": "h-1", "proto_range": ">=1.0 <2.0", "device_id": "iphone_main_01", "client_kind": "mobile", "lane": "ctrl", "subscribe": ["robot.state", "slam.new_area_proposed"], "capabilities": ["dual_lane", "resume_v1"], "resume": { "epoch": "ep_001", "last_seq": 12 }, "auth": { "scheme": "hmac-sha256-v1", "proof": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" } }
+    },
+    {
+      "id": "V04-hello-loopback-no-auth",
+      "desc": "Client hello omitting auth on loopback",
+      "frame": { "v": "1.0", "type": "hello", "id": "h-2", "proto_range": ">=1.0 <2.0", "device_id": "web_01", "client_kind": "web", "lane": "all", "capabilities": [] }
+    },
+    {
+      "id": "V05-welcome-forward-compat",
+      "desc": "Server welcome with extra unknown forward-compatible field",
+      "frame": { "v": "1.0", "type": "welcome", "id": "h-1", "session_id": "sess_01", "scoped_client_id": "hub:hub_x5_01:mobile:iphone_main_01", "epoch": "ep_001", "last_seq": 12, "protocol": "1.0.0", "role": "parent_admin", "capabilities": ["dual_lane"], "deprecated": [], "resumed": true, "limits": { "max_frame_bytes": 32768, "heartbeat_ms": 10000, "deadman_ms": 350 }, "future_hint": true }
+    },
+    {
+      "id": "V06-rpc-req-estop",
+      "desc": "Strict robot.estop request",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-1", "op": "robot.estop", "idempotency_key": "11111111-1111-4111-8111-111111111111", "params": { "reason": "voice_stop" } },
+      "op_schema": "robot.estop"
+    },
+    {
+      "id": "V07-rpc-req-map-mode-map",
+      "desc": "MAP mode with explicit manual strategy",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-2", "op": "robot.map_mode", "target": "x5-1", "params": { "mode": "MAP", "strategy": "manual", "force_takeover": true } },
+      "op_schema": "robot.map_mode"
+    },
+    {
+      "id": "V08-rpc-req-policy-6groups",
+      "desc": "Policy update with all 6 MCP groups including slam_write",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-3", "op": "robot.policy.update", "params": { "speed_gear": "standard", "wake_auto_turn_enabled": true, "mcp_groups": { "read_state": true, "map_nav": true, "person_follow": true, "mapless_roam": false, "express_motion": true, "slam_write": false } } },
+      "op_schema": "robot.policy.update"
+    },
+    {
+      "id": "V09-rpc-req-map-snapshot",
+      "desc": "Map snapshot with decimal integer since_crc",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-4", "op": "robot.map_snapshot", "params": { "max_dim": 320, "since_crc": 305419896 } },
+      "op_schema": "robot.map_snapshot"
+    },
+    {
+      "id": "V10-rpc-req-overlays-delete",
+      "desc": "Split slam.overlays.delete with expected_ovl_rev and item_id",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-5", "op": "slam.overlays.delete", "params": { "expected_ovl_rev": 7, "patch": { "item_id": "kw_01" } } },
+      "op_schema": "slam.overlays.delete"
+    },
+    {
+      "id": "V11-rpc-req-relocalize-rad",
+      "desc": "Split slam.relocalize_hint with SI meters and radians",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-6", "op": "slam.relocalize_hint", "params": { "x_m": 1.25, "y_m": -0.5, "yaw_rad": 1.5708 } },
+      "op_schema": "slam.relocalize_hint"
+    },
+    {
+      "id": "V12-rpc-res-ok",
+      "desc": "Successful rpc.res without error key",
+      "frame": { "v": "1.0", "type": "rpc.res", "id": "r-1", "ok": true, "ts_ms": 1797469700000, "mono_ms": 123456, "data": { "accepted": true } }
+    },
+    {
+      "id": "V13-rpc-res-err-slam",
+      "desc": "Error rpc.res preserving dsn_slam source_code",
+      "frame": { "v": "1.0", "type": "rpc.res", "id": "r-5", "ok": false, "ts_ms": 1797469700100, "error": { "code": "KEEPOUT_IMMUTABLE", "category": "forbidden", "http_status": 403, "retryable": false, "retry_after_ms": null, "stage": "robot.slam", "message": "Hard cliff lock cannot be removed", "source_code": { "namespace": "dsn_slam", "code": 5001 }, "request_id": "req_01", "details": {} } }
+    },
+    {
+      "id": "V14-evt-robot-state",
+      "desc": "robot.state event with mandatory mono_ms",
+      "frame": { "v": "1.0", "type": "evt", "topic": "robot.state", "epoch": "ep_001", "seq": 13, "ts_ms": 1797469700200, "mono_ms": 123600, "source": "x5-1", "data": { "battery_pct": null, "mode": "NAV" } }
+    },
+    {
+      "id": "V15-evt-new-area",
+      "desc": "slam.new_area_proposed with unknown_free_area_m2",
+      "frame": { "v": "1.0", "type": "evt", "topic": "slam.new_area_proposed", "epoch": "ep_001", "seq": 14, "ts_ms": 1797469700300, "data": { "proposal_id": "exp-42", "unknown_free_area_m2": 3.2, "map_uid": "map_home_1f" } },
+      "evt_schema": "evt.slam.new_area_proposed"
+    },
+    {
+      "id": "V16-evt-lease-preempted",
+      "desc": "lease.preempted event under D3-A",
+      "frame": { "v": "1.0", "type": "evt", "topic": "lease.preempted", "epoch": "ep_001", "seq": 15, "ts_ms": 1797469700400, "data": { "preempted_client_id": "hub:hub_x5_01:cockpit:web_01", "new_holder_client_id": "hub:hub_x5_01:mobile:iphone_main_01", "robot_id": "x5-1" } },
+      "evt_schema": "evt.lease.preempted"
+    },
+    {
+      "id": "V17-stream-teleop-norm",
+      "desc": "Normalized teleop stream frame",
+      "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 1, "mono_ms": 123700, "ttl_ms": 250, "data": { "mode": "norm", "u_lin": 0.4, "u_ang": -0.2, "force_takeover": true } }
+    },
+    {
+      "id": "V18-stream-teleop-twist",
+      "desc": "Physical SI twist teleop stream frame",
+      "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 2, "mono_ms": 123783, "ttl_ms": 250, "data": { "mode": "twist", "vx_mps": 0.25, "vy_mps": 0.0, "wz_rps": 0.5 } }
+    },
+    {
+      "id": "V19-rpc-req-relocalize-auto",
+      "desc": "Strict slam.relocalize_auto request",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-7", "op": "slam.relocalize_auto", "params": { "allow_roam_once": false } },
+      "op_schema": "slam.relocalize_auto"
+    },
+    {
+      "id": "V20-rpc-req-relocalize-cancel",
+      "desc": "Strict slam.relocalize_cancel request",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "slam.relocalize_cancel", "params": { "reason": "user_cancel" } },
+      "op_schema": "slam.relocalize_cancel"
+    }
+  ]
+}

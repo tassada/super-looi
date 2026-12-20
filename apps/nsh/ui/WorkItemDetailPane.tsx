@@ -3,7 +3,7 @@ import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { WorkItem, WorkItemSessionRef, WorkItemState } from "../generated/looi-runtime.js";
 import { formatDate, t } from "../i18n";
 import type { createAppStore } from "../store";
-import { ActionButton, IconButton, SelectField } from "./Controls";
+import { ActionButton, CheckboxRow, IconButton, SelectField, UiIcon } from "./Controls";
 import { PluginVectorIcon } from "./plugins/PluginVectorIcon";
 import {
   allowedWorkItemStates,
@@ -24,6 +24,7 @@ function sessionActionHint(ref: WorkItemSessionRef): string {
   if (ref.kind === "agent_run") return t("workItemOpenTrace");
   if (ref.kind === "main_chat") return t("workItemSwitchChat");
   if (ref.url) return t("workItemOpenLink");
+  if (ref.kind === "codex_cloud" || ref.kind === "agy_cloud") return t("workItemCopySessionId");
   return t("workItemOpenSession");
 }
 
@@ -58,8 +59,15 @@ export function WorkItemDetailPane(props: {
   );
   const totalCount = computed(() => current().acceptanceCriteria.length);
   const hasCloudSession = computed(() =>
-    current().sessions.some((session) => session.kind === "codex_cloud"),
+    current().sessions.some(
+      (session) => session.kind === "codex_cloud" || session.kind === "agy_cloud",
+    ),
   );
+  const uncheckedCount = computed(() =>
+    current().acceptanceCriteria.filter((criterion) => !criterion.done).length,
+  );
+  const isClosedState = () =>
+    current().state === "done" || current().state === "cancelled";
 
   const submitNewCriterion = () => {
     const text = newCriterionText().trim();
@@ -115,7 +123,9 @@ export function WorkItemDetailPane(props: {
             <Menu
               offset={6}
               backdropClass="bg-backdrop"
-              popupClass="min-w-40 rounded-xl border border-border bg-popover p-1 shadow-lg"
+              popupClass="min-w-40 rounded-xl border border-border bg-popover p-1 shadow-lg transition duration-150 motion-reduce:transition-none"
+              popupStartingClass="opacity-0 scale-95 -translate-y-1"
+              popupEndingClass="opacity-0 scale-95"
               popupStyle={props.wide() ? undefined : { marginRight: props.rightPadding() }}
               trigger={
                 <View
@@ -123,7 +133,7 @@ export function WorkItemDetailPane(props: {
                   accessibilityLabel={t("workItemMenuLabel")}
                   class="w-11 h-11 rounded-xl border border-border bg-muted items-center justify-center hover:bg-accent active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <Text class="text-foreground text-sm font-bold">⋯</Text>
+                  <UiIcon name="moreHorizontal" size={18} tone="foreground" />
                 </View>
               }
             >
@@ -147,14 +157,36 @@ export function WorkItemDetailPane(props: {
         </View>
 
         <If when={Boolean(current().blocker) || current().state === "needs_user"}>
-          <View testID="work-item-blocker-banner" class="rounded-xl border border-warning bg-muted px-3 py-2 gap-0.5">
-            <Text class="text-warning text-xs font-semibold">{t("workItemBlockerLabel")}</Text>
-            <If when={Boolean(current().blocker || current().nextAction || current().summary)}>
-              <Text class="text-foreground text-xs">
-                {current().blocker || current().nextAction || current().summary}
-              </Text>
-            </If>
+          <View
+            testID="work-item-blocker-banner"
+            class="rounded-xl border border-warning-border bg-warning-bg px-3 py-2 flex-row items-center justify-between gap-2.5"
+          >
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-warning text-xs font-semibold">{t("workItemBlockerLabel")}</Text>
+              <If when={Boolean(current().blocker || current().nextAction || current().summary)}>
+                <Text class="text-foreground text-xs">
+                  {current().blocker || current().nextAction || current().summary}
+                </Text>
+              </If>
+            </View>
+            <ActionButton
+              compact
+              kind="quiet"
+              testID="work-item-resolve-blocker-btn"
+              label={t("workItemResolveBlockerBtn")}
+              onPress={() => {
+                props.store.updateWorkItem(current().id, {
+                  state: "in_progress",
+                  blocker: null,
+                });
+              }}
+            />
           </View>
+        </If>
+        <If when={current().state === "done" && uncheckedCount() > 0}>
+          <Text class="text-muted-foreground text-xs">
+            {t("workItemDoneCriteriaHint", { count: uncheckedCount() })}
+          </Text>
         </If>
         <If
           when={
@@ -172,7 +204,11 @@ export function WorkItemDetailPane(props: {
       </View>
 
       {/* Independent Scrollable Body */}
-      <Scroll class="flex-1 min-h-0" contentClass="px-4 py-3 gap-4">
+      <Scroll
+        class="flex-1 min-h-0"
+        contentClass="px-4 py-3 gap-4"
+        contentStyle={{ paddingBottom: keyboardFrame().height > 0 ? 12 : 16 }}
+      >
         {/* 1. Acceptance Criteria */}
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
@@ -195,46 +231,21 @@ export function WorkItemDetailPane(props: {
             <View class="gap-1">
               <Each of={current().acceptanceCriteria} key={(criterion) => criterion.id}>
                 {(criterion) => (
-                  <Button
+                  <CheckboxRow
                     testID={`work-item-criterion-${criterion().id}`}
                     accessibilityLabel={`${criterion().text} · ${criterion().done ? t("workItemStateDone") : t("workItemStateTodo")}`}
-                    onPress={() =>
+                    label={criterion().text}
+                    subtitle={criterion().evidence}
+                    subtitleMono={true}
+                    checked={criterion().done}
+                    onChange={(nextDone) =>
                       props.store.toggleWorkItemCriterion(
                         current().id,
                         criterion().id,
-                        !criterion().done,
+                        nextDone,
                       )
                     }
-                    class="w-full min-h-11 rounded-xl border border-border bg-background px-3 py-2 flex-row items-center gap-2.5 hover:bg-muted active:bg-accent transition-colors duration-150 motion-reduce:duration-0 focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <View
-                      class={
-                        criterion().done
-                          ? "w-5 h-5 rounded-md bg-primary border border-primary items-center justify-center shrink-0 transition-colors duration-150 motion-reduce:duration-0"
-                          : "w-5 h-5 rounded-md bg-card border border-input items-center justify-center shrink-0 transition-colors duration-150 motion-reduce:duration-0"
-                      }
-                    >
-                      <Text class="text-primary-foreground text-xs font-bold">
-                        {criterion().done ? "✓" : ""}
-                      </Text>
-                    </View>
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <Text
-                        class={
-                          criterion().done
-                            ? "text-muted-foreground text-sm"
-                            : "text-foreground text-sm font-medium"
-                        }
-                      >
-                        {criterion().text}
-                      </Text>
-                      <If when={Boolean(criterion().evidence)}>
-                        <Text class="text-muted-foreground text-xs font-mono">
-                          {criterion().evidence}
-                        </Text>
-                      </If>
-                    </View>
-                  </Button>
+                  />
                 )}
               </Each>
             </View>
@@ -278,7 +289,10 @@ export function WorkItemDetailPane(props: {
                     testID={`work-item-session-${session().kind}-${session().id}`}
                     accessibilityLabel={`${t(workItemSessionKindLabelKey(session().kind))} ${session().label ?? session().id}`}
                     onPress={() => {
-                      if (session().kind === "codex_cloud" && !session().url) {
+                      if (
+                        (session().kind === "codex_cloud" || session().kind === "agy_cloud") &&
+                        !session().url
+                      ) {
                         void Clipboard.writeText(session().id).then(() =>
                           props.store.notify(t("workItemCopiedSessionId")),
                         );
@@ -427,8 +441,15 @@ export function WorkItemDetailPane(props: {
           compact
           kind="primary"
           testID="work-item-advance-btn"
+          busy={props.store.workItemBusy()}
           disabled={props.store.busy() || props.store.workItemBusy()}
-          label={t(advanceInput().trim() ? "workItemSendAdvanceBtn" : "workItemAdvanceBtn")}
+          label={
+            advanceInput().trim()
+              ? t("workItemSendAdvanceBtn")
+              : isClosedState()
+                ? t("workItemReopenAdvance")
+                : t("workItemAdvanceBtn")
+          }
           onPress={submitAdvance}
         />
       </View>

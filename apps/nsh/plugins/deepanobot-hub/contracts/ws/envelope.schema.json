@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deepano.com/schemas/deepano-ws/1.0/envelope.schema.json",
+  "x-spdx-license": "Apache-2.0",
+  "title": "deepano.ws/1 Wire Envelope",
+  "oneOf": [
+    { "$ref": "#/$defs/challenge" },
+    { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/welcome" },
+    { "$ref": "#/$defs/rpc_req" },
+    { "$ref": "#/$defs/rpc_res" },
+    { "$ref": "#/$defs/evt" },
+    { "$ref": "#/$defs/stream" }
+  ],
+  "$defs": {
+    "v": { "type": "string", "const": "1.0" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "device_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,32}$" },
+    "client_kind": { "type": "string", "enum": ["mobile", "web", "cockpit", "agent"] },
+    "lane": { "type": "string", "enum": ["ctrl", "bulk", "all"] },
+    "role": { "type": "string", "enum": ["parent_admin", "member", "child", "ai_agent"] },
+    "ts_ms": { "type": "integer", "minimum": 0 },
+    "mono_ms": { "type": "integer", "minimum": 0 },
+    "topic": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "canonical_op": {
+      "type": "string",
+      "enum": [
+        "sys.ping",
+        "hub.snapshot",
+        "hub.robots.create",
+        "hub.tasks.create",
+        "hub.devices.revoke_self",
+        "robot.estop",
+        "robot.drive",
+        "robot.express",
+        "robot.step_move",
+        "robot.map_mode",
+        "robot.activity",
+        "robot.nav.goto",
+        "robot.nav.cancel",
+        "robot.places.list",
+        "robot.places.create",
+        "robot.places.delete",
+        "robot.policy.get",
+        "robot.policy.update",
+        "robot.persons.list",
+        "robot.persons.enroll",
+        "robot.map_snapshot",
+        "slam.maps.list",
+        "slam.maps.create",
+        "slam.maps.switch",
+        "slam.maps.rename",
+        "slam.maps.delete",
+        "slam.maps.rollback",
+        "slam.maps.reset_active",
+        "slam.expansion.start",
+        "slam.expansion.commit",
+        "slam.expansion.abort",
+        "slam.expansion.confirm",
+        "slam.expansion.dismiss",
+        "slam.overlays.get",
+        "slam.overlays.save",
+        "slam.overlays.delete",
+        "slam.relocalize_hint",
+        "slam.relocalize_auto",
+        "slam.relocalize_cancel",
+        "slam.map_grid",
+        "slam.status",
+        "slam.mode",
+        "slam.subscribe",
+        "slam.unsubscribe",
+        "voice.state",
+        "voice.utterance"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "category", "http_status", "retryable", "stage", "message", "request_id"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{2,63}$" },
+        "category": {
+          "type": "string",
+          "enum": ["auth", "forbidden", "validation", "not_found", "conflict", "precondition", "locked", "quota", "rate_limit", "timeout", "unavailable", "internal"]
+        },
+        "http_status": { "type": "integer", "minimum": 400, "maximum": 599 },
+        "retryable": { "type": "boolean" },
+        "retry_after_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "stage": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 512 },
+        "source_code": {
+          "type": "object",
+          "required": ["namespace", "code"],
+          "properties": {
+            "namespace": { "type": "string", "minLength": 1 },
+            "code": { "type": ["integer", "string"] }
+          }
+        },
+        "request_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "object" }
+      }
+    },
+    "challenge": {
+      "type": "object",
+      "required": ["v", "type", "proto_ver", "hub_id", "epoch", "auth_required", "schemes", "deadline_ms"],
+      "additionalProperties": true,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "challenge" },
+        "proto_ver": { "type": "integer", "const": 1 },
+        "hub_id": { "$ref": "#/$defs/device_id" },
+        "epoch": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nonce": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "auth_required": { "type": "boolean" },
+        "claimed": { "type": "boolean" },
+        "schemes": { "type": "array", "items": { "type": "string" } },
+        "deadline_ms": { "type": "integer", "minimum": 500, "maximum": 30000 }
+      },
+      "if": { "properties": { "auth_required": { "const": true } } },
+      "then": { "required": ["nonce"] }
+    },
+    "hello": {
+      "type": "object",
+      "required": ["v", "type", "id", "proto_range", "device_id", "client_kind", "lane", "capabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "hello" },
+        "id": { "$ref": "#/$defs/id" },
+        "proto_range": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "client_kind": { "$ref": "#/$defs/client_kind" },
+        "lane": { "$ref": "#/$defs/lane" },
+        "subscribe": { "type": "array", "items": { "type": "string" } },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "resume": {
+          "type": "object",
+          "required": ["epoch", "last_seq"],
+          "additionalProperties": false,
+          "properties": {
+            "epoch": { "type": "string", "minLength": 1 },
+            "last_seq": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "auth": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["scheme", "proof"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "const": "hmac-sha256-v1" },
+                "proof": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["scheme", "code"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "const": "pair-code-v1" },
+                "code": { "type": "string", "pattern": "^[A-Za-z0-9-]{6,64}$" },
+                "device_name": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["scheme", "code", "join_pin"],
+              "additionalProperties": false,
+              "properties": {
+                "scheme": { "type": "string", "const": "claim-code-v1" },
+                "code": { "type": "string", "pattern": "^[A-Za-z0-9-]{6,64}$" },
+                "join_pin": { "type": "string", "pattern": "^[0-9]{8}$" },
+                "device_name": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "welcome": {
+      "type": "object",
+      "required": ["v", "type", "id", "session_id", "scoped_client_id", "epoch", "last_seq", "protocol", "role", "capabilities", "limits"],
+      "additionalProperties": true,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "welcome" },
+        "id": { "$ref": "#/$defs/id" },
+        "session_id": { "$ref": "#/$defs/id" },
+        "scoped_client_id": { "type": "string", "pattern": "^hub:[a-zA-Z0-9_-]{1,32}:(mobile|web|cockpit|agent):[a-zA-Z0-9_-]{1,32}$" },
+        "epoch": { "type": "string", "minLength": 1 },
+        "last_seq": { "type": "integer", "minimum": 0 },
+        "protocol": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+        "role": { "$ref": "#/$defs/role" },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "deprecated": { "type": "array", "items": { "type": "string" } },
+        "resumed": { "type": "boolean" },
+        "issued_token": { "type": "string", "minLength": 16, "maxLength": 512 },
+        "cert_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "limits": {
+          "type": "object",
+          "required": ["max_frame_bytes", "heartbeat_ms", "deadman_ms"],
+          "properties": {
+            "max_frame_bytes": { "type": "integer", "minimum": 1024 },
+            "heartbeat_ms": { "type": "integer", "minimum": 1000 },
+            "deadman_ms": { "type": "integer", "minimum": 100 }
+          }
+        },
+        "snapshot": {}
+      }
+    },
+    "rpc_req": {
+      "type": "object",
+      "required": ["v", "type", "id", "op", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "rpc.req" },
+        "id": { "$ref": "#/$defs/id" },
+        "op": { "$ref": "#/$defs/canonical_op" },
+        "target": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotency_key": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000 },
+        "params": { "type": "object" }
+      }
+    },
+    "rpc_res": {
+      "type": "object",
+      "required": ["v", "type", "id", "ok", "ts_ms"],
+      "additionalProperties": true,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "rpc.res" },
+        "id": { "$ref": "#/$defs/id" },
+        "ok": { "type": "boolean" },
+        "ts_ms": { "$ref": "#/$defs/ts_ms" },
+        "mono_ms": { "$ref": "#/$defs/mono_ms" },
+        "data": {},
+        "error": { "$ref": "#/$defs/error" }
+      },
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": { "required": ["data"], "not": { "required": ["error"] } },
+      "else": { "required": ["error"], "not": { "required": ["data"] } }
+    },
+    "evt": {
+      "type": "object",
+      "required": ["v", "type", "topic", "epoch", "seq", "ts_ms", "data"],
+      "additionalProperties": true,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "evt" },
+        "topic": { "$ref": "#/$defs/topic" },
+        "epoch": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "ts_ms": { "$ref": "#/$defs/ts_ms" },
+        "mono_ms": { "$ref": "#/$defs/mono_ms" },
+        "source": { "type": "string" },
+        "data": { "type": "object" }
+      },
+      "if": { "properties": { "topic": { "enum": ["robot.state", "sys.pong"] } } },
+      "then": { "required": ["mono_ms"] }
+    },
+    "teleop_data": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["mode", "u_lin", "u_ang"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "norm" },
+            "u_lin": { "type": "number", "minimum": -1, "maximum": 1 },
+            "u_ang": { "type": "number", "minimum": -1, "maximum": 1 },
+            "u_lat": { "type": "number", "minimum": -1, "maximum": 1 },
+            "force_takeover": { "type": "boolean" },
+            "confirm_interrupt_task": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["mode", "vx_mps", "wz_rps"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "twist" },
+            "vx_mps": { "type": "number", "minimum": -2, "maximum": 2 },
+            "vy_mps": { "type": "number", "minimum": -2, "maximum": 2 },
+            "wz_rps": { "type": "number", "minimum": -4, "maximum": 4 },
+            "force_takeover": { "type": "boolean" },
+            "confirm_interrupt_task": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "stream": {
+      "type": "object",
+      "required": ["v", "type", "op", "seq", "mono_ms", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "$ref": "#/$defs/v" },
+        "type": { "const": "stream" },
+        "op": { "type": "string", "enum": ["robot.teleop", "robot.drive"] },
+        "seq": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "mono_ms": { "$ref": "#/$defs/mono_ms" },
+        "ttl_ms": { "type": "integer", "minimum": 50, "maximum": 500 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "data": { "$ref": "#/$defs/teleop_data" }
+      }
+    }
+  }
+}

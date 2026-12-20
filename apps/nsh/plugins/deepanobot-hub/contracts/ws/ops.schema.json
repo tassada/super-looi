@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deepano.com/schemas/deepano-ws/1.0/ops.schema.json",
+  "x-spdx-license": "Apache-2.0",
+  "title": "deepano.ws/1 RPC Params & Event Payload Schemas",
+  "$defs": {
+    "robot.estop": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "robot.express": {
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "enum": ["wiggle", "shy_nudge", "curious_peek", "turn_to_bearing", "stop"] },
+        "intensity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "delta_yaw_rad": { "type": "number", "minimum": -6.2832, "maximum": 6.2832 },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "robot.step_move": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "direction": { "enum": ["forward", "backward", "left", "right", "turn_left", "turn_right", "stop"] },
+        "distance_m": { "type": "number", "minimum": 0, "maximum": 2 },
+        "speed_mps": { "type": "number", "minimum": 0, "maximum": 1 },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "robot.map_mode": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["IDLE", "NAV", "FOLLOW", "MAP", "ROAM", "INTERACT", "MAPLESS_AVOID", "ESTOP"] },
+        "strategy": { "enum": ["exhaustive", "reimpl", "manual", "fast", "fine"] },
+        "variant": { "type": "string" },
+        "params": { "type": "object" },
+        "abort_tx": { "type": "boolean" },
+        "expected_tx_id": { "type": "string", "maxLength": 128 },
+        "falldown_guard": { "type": "boolean" },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      },
+      "if": { "properties": { "mode": { "const": "MAP" } } },
+      "then": { "required": ["strategy"] }
+    },
+    "robot.policy.update": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "speed_gear": { "enum": ["gentle", "standard", "agile", "high"] },
+        "wake_auto_turn_enabled": { "type": "boolean" },
+        "unlocalized_reloc_policy": { "enum": ["passive_only", "spin_only", "spin_and_roam"] },
+        "mcp_groups": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read_state": { "type": "boolean" },
+            "map_nav": { "type": "boolean" },
+            "person_follow": { "type": "boolean" },
+            "mapless_roam": { "type": "boolean" },
+            "express_motion": { "type": "boolean" },
+            "slam_write": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "robot.map_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_dim": { "type": "integer", "minimum": 64, "maximum": 320 },
+        "since_crc": { "type": "integer", "minimum": 0 },
+        "since_edit_rev": { "type": "integer", "minimum": 0 },
+        "since_map_uid": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "slam.maps.reset_active": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm": { "const": true },
+        "min_estop_epoch": { "type": "integer", "minimum": 0 },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      },
+      "required": ["confirm"]
+    },
+    "slam.maps.switch": {
+      "type": "object",
+      "required": ["map_uid"],
+      "properties": {
+        "map_uid": { "type": "string", "minLength": 1 },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "slam.overlays.delete": {
+      "type": "object",
+      "required": ["expected_ovl_rev", "patch"],
+      "properties": {
+        "expected_ovl_rev": { "type": "integer", "minimum": 0 },
+        "patch": {
+          "type": "object",
+          "required": ["item_id"],
+          "properties": {
+            "item_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        "force_takeover": { "type": "boolean" }
+      }
+    },
+    "slam.relocalize_hint": {
+      "type": "object",
+      "required": ["x_m", "y_m", "yaw_rad"],
+      "properties": {
+        "x_m": { "type": "number" },
+        "y_m": { "type": "number" },
+        "yaw_rad": { "type": "number", "minimum": -6.2832, "maximum": 6.2832 },
+        "map_uid": { "type": "string" },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "slam.relocalize_auto": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_roam_once": { "type": "boolean" },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "slam.relocalize_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "slam.expansion.confirm": {
+      "type": "object",
+      "required": ["proposal_id"],
+      "properties": {
+        "proposal_id": { "type": "string", "minLength": 1 },
+        "force_takeover": { "type": "boolean" }
+      }
+    },
+    "evt.slam.new_area_proposed": {
+      "type": "object",
+      "required": ["proposal_id", "unknown_free_area_m2", "map_uid"],
+      "properties": {
+        "proposal_id": { "type": "string", "minLength": 1 },
+        "unknown_free_area_m2": { "type": "number", "minimum": 0 },
+        "map_uid": { "type": "string", "minLength": 1 }
+      }
+    },
+    "evt.lease.preempted": {
+      "type": "object",
+      "required": ["preempted_client_id", "new_holder_client_id"],
+      "properties": {
+        "preempted_client_id": { "type": "string", "minLength": 1 },
+        "new_holder_client_id": { "type": "string" },
+        "robot_id": { "type": "string" }
+      }
+    }
+  }
+}

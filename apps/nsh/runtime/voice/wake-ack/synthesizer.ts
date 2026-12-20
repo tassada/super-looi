@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
 import type { RealtimeProtocolAdapter } from "../protocol.js";
 import type { VoiceSocket } from "../types.js";
@@ -100,8 +99,8 @@ function errorDetail(
 
 function realtimeAckInstructions(language: ConversationLanguage): string {
   return language === "en-US"
-    ? `You are ${COMPANION_IDENTITY.enName}. When prompted with a short wake acknowledgement phrase, speak ONLY that exact phrase naturally and concisely in under one second. Do not add any extra words.`
-    : `你是${COMPANION_IDENTITY.zhName}。收到简短唤醒应答词时，只用自然、轻快的语气原样念出该短语（控制在 1 秒内），不要补充任何额外内容。`;
+    ? "You are LOOI. When prompted with a short wake acknowledgement phrase, speak ONLY that exact phrase naturally and concisely in under one second. Do not add any extra words."
+    : "你是 LOOI。收到简短唤醒应答词时，只用自然、轻快的语气原样念出该短语（控制在 1 秒内），不要补充任何额外内容。";
 }
 
 function raceWithAbortTimeout<T>(

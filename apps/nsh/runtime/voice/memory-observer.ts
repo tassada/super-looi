@@ -1,4 +1,3 @@
-import { COMPANION_IDENTITY } from "@super-looi/contracts";
 import type { VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import {
   applyPersonalMemoryMutations,
@@ -326,7 +325,7 @@ export class VoiceMemoryObserver {
       const transcriptLines = batch
         .map(
           ({ msg }) =>
-            `${msg.role === "user" ? "用户" : COMPANION_IDENTITY.zhName}：${msg.content.replace(/\s+/g, " ").trim()}`,
+            `${msg.role === "user" ? "用户" : "LOOI"}：${msg.content.replace(/\s+/g, " ").trim()}`,
         )
         .join("\n");
       const userPrompt = [

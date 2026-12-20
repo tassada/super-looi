@@ -392,21 +392,10 @@ mod tests {
 
     #[test]
     fn install_exact_overwrites_same_length_modified_keywords() {
-        let dir = std::env::temp_dir().join(format!(
-            "looi-kws-exact-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = install_exact(&dir, "keywords.txt", b"aaaa").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"aaaa");
-
-        let updated = install_exact(&dir, "keywords.txt", b"bbbb").unwrap();
-        assert_eq!(updated, path);
-        assert_eq!(std::fs::read(&updated).unwrap(), b"bbbb");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p1 = install_exact(dir.path(), "keywords.txt", b"abcdef").expect("write1");
+        assert_eq!(std::fs::read(&p1).expect("read1"), b"abcdef");
+        let p2 = install_exact(dir.path(), "keywords.txt", b"123456").expect("write2");
+        assert_eq!(std::fs::read(&p2).expect("read2"), b"123456");
     }
 }

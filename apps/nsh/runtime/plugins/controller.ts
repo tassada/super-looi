@@ -263,13 +263,22 @@ export class PluginController {
     for (const { id, digest } of this.distribution.installed()) {
       try {
         let activeDigest = digest;
+        let pendingDownloadError: unknown = null;
         if (bundledUpdates.has(id)) {
-          const downloaded = await this.distribution.download(id);
-          activeDigest = downloaded.digest;
+          try {
+            const downloaded = await this.distribution.download(id);
+            activeDigest = downloaded.digest;
+          } catch (downloadError) {
+            pendingDownloadError = downloadError;
+            console.warn(`[plugins] failed to download dev update for ${id}, restoring previous digest`, downloadError);
+          }
         }
         const prepared = await this.distribution.prepare(id, activeDigest);
         await this.host.installDefinition(prepared.definition, { restoring: true, mounted: () => {
           this.distribution.save(prepared.definition.manifest, activeDigest);
+          if (pendingDownloadError !== null) {
+            this.distribution.failed(id, pendingDownloadError);
+          }
           prepared.applyUi?.();
         } });
       } catch (error) {

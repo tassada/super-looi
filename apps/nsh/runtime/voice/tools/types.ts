@@ -27,11 +27,6 @@ export interface VoiceBodyControlOptions {
   turn?: number;
 }
 
-export interface VoiceBodyCapabilitiesHint {
-  readonly headPitch?: boolean;
-  readonly fillLight?: boolean;
-}
-
 export interface VoiceToolHost {
   requestTask?(prompt: string, traceContext?: TraceContext): Promise<string>;
   taskBridge?: VoiceTaskBridge;
@@ -44,7 +39,6 @@ export interface VoiceToolHost {
     durationMs?: number,
     options?: VoiceBodyControlOptions,
   ): Promise<unknown>;
-  bodyCapabilities?: VoiceBodyCapabilitiesHint | (() => VoiceBodyCapabilitiesHint | undefined);
   toolTraceContext?(callId: string): TraceContext | undefined;
   redactSecrets?(text: string): string;
   sessionId?: string;
