@@ -98,6 +98,8 @@
     "robot.step_move",
     "robot.express",
     "slam.maps.reset_active",
+    "slam.relocalize_auto",
+    "slam.relocalize_cancel",
     "robot.policy.update"
   ],
   "bulk_allowed_ops": [

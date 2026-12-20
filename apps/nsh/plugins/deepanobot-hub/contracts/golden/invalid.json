@@ -100,6 +100,18 @@
       "desc": "Reject slam.new_area_proposed using legacy area_m2 instead of unknown_free_area_m2",
       "frame": { "v": "1.0", "type": "evt", "topic": "slam.new_area_proposed", "epoch": "ep_1", "seq": 1, "ts_ms": 1, "data": { "proposal_id": "p1", "area_m2": 3.0, "map_uid": "m1" } },
       "evt_schema": "evt.slam.new_area_proposed"
+    },
+    {
+      "id": "I20-relocalize-auto-extra-field",
+      "desc": "Reject unknown field on strict safety op slam.relocalize_auto",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-7", "op": "slam.relocalize_auto", "params": { "allow_roam_once": false, "typo_flag": true } },
+      "op_schema": "slam.relocalize_auto"
+    },
+    {
+      "id": "I21-step-move-dead-angle-rad",
+      "desc": "Reject removed dead angle_rad parameter on strict safety op robot.step_move",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "robot.step_move", "params": { "direction": "forward", "distance_m": 0.1, "angle_rad": 0.5 } },
+      "op_schema": "robot.step_move"
     }
   ]
 }

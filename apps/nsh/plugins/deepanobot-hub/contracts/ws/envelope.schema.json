@@ -62,6 +62,8 @@
         "slam.overlays.save",
         "slam.overlays.delete",
         "slam.relocalize_hint",
+        "slam.relocalize_auto",
+        "slam.relocalize_cancel",
         "slam.map_grid",
         "slam.status",
         "slam.mode",

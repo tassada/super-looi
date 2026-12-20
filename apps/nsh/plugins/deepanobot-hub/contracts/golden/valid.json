@@ -98,6 +98,18 @@
       "id": "V18-stream-teleop-twist",
       "desc": "Physical SI twist teleop stream frame",
       "frame": { "v": "1.0", "type": "stream", "op": "robot.teleop", "seq": 2, "mono_ms": 123783, "ttl_ms": 250, "data": { "mode": "twist", "vx_mps": 0.25, "vy_mps": 0.0, "wz_rps": 0.5 } }
+    },
+    {
+      "id": "V19-rpc-req-relocalize-auto",
+      "desc": "Strict slam.relocalize_auto request",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-7", "op": "slam.relocalize_auto", "params": { "allow_roam_once": false } },
+      "op_schema": "slam.relocalize_auto"
+    },
+    {
+      "id": "V20-rpc-req-relocalize-cancel",
+      "desc": "Strict slam.relocalize_cancel request",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "slam.relocalize_cancel", "params": { "reason": "user_cancel" } },
+      "op_schema": "slam.relocalize_cancel"
     }
   ]
 }
