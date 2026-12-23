@@ -30,7 +30,7 @@ import {
   type DeepanoHubState,
   type HubFloorplanScene,
 } from "../contracts.js";
-import { computeMirroredFaceMicroTurn, type PersonTrackerFrameLike } from "../runtime/face-tracking.js";
+import { canEmitFaceMicroTurn, computeMirroredFaceMicroTurn, type PersonTrackerFrameLike } from "../runtime/face-tracking.js";
 import { bytesToHex, computeWsHandshakeProof, hmacSha256Bytes } from "../runtime/hmac.js";
 import { DeepanoHubPlugin, readInitialState } from "../runtime/index.js";
 import { DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_TELEOP_KEEPALIVE_MS } from "../runtime/ws-client.js";
@@ -76,6 +76,7 @@ async function startLoopbackHubServer(
   token: string,
   epoch: string,
   onFrame: (conn: MiniWsConn, msg: Record<string, unknown>) => void,
+  welcomeCaps?: readonly string[],
 ) {
   const conns = new Set<MiniWsConn>();
   const hellos: Array<{ lane: string; msg: Record<string, unknown> }> = [];
@@ -159,7 +160,8 @@ async function startLoopbackHubServer(
             scoped_client_id: `hub:hub-t:mobile:${String(msg.device_id)}`,
             epoch,
             last_seq: 5,
-            protocol: "1.0.0",
+            protocol: welcomeCaps ? "1.1.0" : "1.0.0",
+            ...(welcomeCaps ? { capabilities: [...welcomeCaps] } : {}),
             resumed,
             ...(resumed
               ? {}
@@ -650,6 +652,40 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       });
       await waitFor(() => harness.getState().connectionState === "connected");
 
+      for (const blockedMode of ["FOLLOW", "NAV", "MANUAL_MAP", "EXHIBITION_ROAM"]) {
+        for (const c of hub.conns) {
+          c.send({
+            v: "1.0",
+            type: "evt",
+            topic: "robot.state",
+            epoch: "ep-f",
+            seq: 20,
+            ts_ms: Date.now(),
+            mono_ms: 100,
+            data: { robot_id: "x5-1", state: { active_mode: blockedMode, companion_permitted: true, estop: false } },
+          });
+        }
+        await waitFor(() => harness.getState().robots[0]?.activeMode === blockedMode);
+        assert.equal(canEmitFaceMicroTurn(harness.getState(), harness.getState().robots[0], false), false);
+        harness.emitFaceFrame({ capturedAtMs: 1_500, primaryTarget: { offsetX: 0.7, offsetY: 0 } });
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(received.filter((m) => m.type === "stream" && m.op === "robot.drive").length, 0);
+      }
+
+      for (const c of hub.conns) {
+        c.send({
+          v: "1.0",
+          type: "evt",
+          topic: "robot.state",
+          epoch: "ep-f",
+          seq: 21,
+          ts_ms: Date.now(),
+          mono_ms: 110,
+          data: { robot_id: "x5-1", state: { active_mode: "COMPANION_INTERACT", companion_permitted: true, estop: false } },
+        });
+      }
+      await waitFor(() => harness.getState().robots[0]?.activeMode === "COMPANION_INTERACT");
+
       harness.emitFaceFrame({ capturedAtMs: 2_000, primaryTarget: { offsetX: 0.15, offsetY: 0 } });
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(received.filter((m) => m.type === "stream" && m.op === "robot.drive").length, 0);
@@ -677,6 +713,34 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       const gotoTool = tools.find((t) => t.name === "deepanobot_goto")!;
       const res = await gotoTool.execute("tc-1", { place: "客厅" });
       assert.deepEqual(res.details, { routed_op: "robot.nav.goto", params: { place: "客厅" } });
+
+      const followTool = tools.find((t) => t.name === "deepanobot_follow_person")!;
+      await assert.rejects(
+        () => followTool.execute("tc-2", { entity_kind: "cat" }),
+        /ENTITY_ID_REQUIRED/,
+      );
+      harness.ctx.setState((prev) => ({
+        ...prev,
+        persons: [
+          { id: "cat_mimi_01", name: "咪咪", anchorCount: 3, entityKind: "cat" },
+          { id: "vip_mom", name: "妈妈", anchorCount: 5, entityKind: "person" },
+        ],
+      }));
+      await assert.rejects(
+        () => followTool.execute("tc-3", { entity_id: "cat_mimi_01", entity_kind: "dog" }),
+        /ENTITY_KIND_MISMATCH/,
+      );
+      const catFollow = await followTool.execute("tc-4", { person_name: "咪咪", entity_kind: "cat" });
+      assert.deepEqual(catFollow.details, {
+        routed_op: "robot.activity",
+        params: {
+          activity: "FOLLOW",
+          entity_id: "cat_mimi_01",
+          person_id: "cat_mimi_01",
+          entity_kind: "cat",
+          person_name: "咪咪",
+        },
+      });
     } finally {
       await plugin.stop();
       await hub.close();
@@ -1195,6 +1259,121 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       const takeoverCall = rpcCalls.find((c) => c.op === "robot.nav.goto");
       assert.ok(takeoverCall);
       assert.equal(takeoverCall.params.confirm_interrupt_task, true);
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
+  it("Stage 1 Entity Follow: negotiates entity_follow_v1 -> robot.entities.list, syncs cat/dog telemetry & forwards entity_kind", async () => {
+    const token = "entity-follow-v1-tok";
+    const rpcCalls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    const entities = [
+      { id: "vip_mom", entity_id: "vip_mom", entity_kind: "person", name: "妈妈", anchor_count: 5 },
+      { id: "cat_mimi_01", entity_id: "cat_mimi_01", entity_kind: "cat", name: "咪咪", anchor_count: 3 },
+      { id: "dog_wang_01", entity_id: "dog_wang_01", entity_kind: "dog", name: "旺财", anchor_count: 2 },
+    ];
+    const hub = await startLoopbackHubServer(
+      token,
+      "ep-ef1",
+      (conn, msg) => {
+        if (msg.type !== "rpc.req") return;
+        const op = String(msg.op ?? "");
+        const params = (msg.params as Record<string, unknown>) ?? {};
+        rpcCalls.push({ op, params });
+        if (op === "robot.entities.list") {
+          conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true, entities, persons: entities } });
+          return;
+        }
+        if (op === "robot.persons.list") {
+          conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true, persons: entities.slice(0, 1) } });
+          return;
+        }
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      },
+      ["entity_follow_v1"],
+    );
+
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx, { reconnectBaseMs: 40 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h-ef1",
+        label: "EF1Hub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      await waitFor(() => harness.getState().persons.length === 3);
+      assert.ok(rpcCalls.some((c) => c.op === "robot.entities.list"), "must prefer robot.entities.list when Hub advertises entity_follow_v1");
+      assert.equal(rpcCalls.some((c) => c.op === "robot.persons.list"), false);
+      const catRec = harness.getState().persons.find((p) => p.id === "cat_mimi_01");
+      assert.equal(catRec?.entityKind, "cat");
+      assert.equal(catRec?.anchorCount, 3);
+
+      // Push live cat-follow telemetry via robot.state
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.state",
+        epoch: "ep-ef1",
+        seq: 10,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          state: {
+            active_mode: "FOLLOW",
+            guard_state: "NORMAL",
+            person_locked: true,
+            person_id: "cat_mimi_01",
+            person_name: "咪咪",
+            follow_track_state: "TRACKING",
+            active_target_kind: "cat",
+            active_tracking_source: "bottom_stereo_left",
+            source_epoch: 5,
+            follow_backend: "pro",
+          },
+        },
+      });
+      await waitFor(() => harness.getState().robots[0]?.activeTargetKind === "cat");
+      const r0 = harness.getState().robots[0]!;
+      assert.equal(r0.personLocked, true);
+      assert.equal(r0.activeTargetId, "cat_mimi_01");
+      assert.equal(r0.activeTargetName, "咪咪");
+      assert.equal(r0.followTrackState, "TRACKING");
+      assert.equal(r0.activeTrackingSource, "bottom_stereo_left");
+      assert.equal(r0.followBackend, "pro");
+
+      // follow_person command with entityKind="cat" forwards entity_id & entity_kind
+      rpcCalls.length = 0;
+      await plugin.handleCommand({
+        type: "follow_person",
+        personId: "cat_mimi_01",
+        personName: "咪咪",
+        entityKind: "cat",
+      });
+      const actCall = rpcCalls.find((c) => c.op === "robot.activity");
+      assert.ok(actCall);
+      assert.equal(actCall.params.activity, "FOLLOW");
+      assert.equal(actCall.params.entity_id, "cat_mimi_01");
+      assert.equal(actCall.params.entity_kind, "cat");
+      assert.equal(actCall.params.person_id, "cat_mimi_01");
+
+      // robot.mgmt_updated(section: "entities") triggers entities list refresh
+      rpcCalls.length = 0;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.mgmt_updated",
+        epoch: "ep-ef1",
+        seq: 11,
+        ts_ms: Date.now(),
+        data: { robot_id: "x5-1", section: "entities" },
+      });
+      await waitFor(() => rpcCalls.some((c) => c.op === "robot.entities.list"));
     } finally {
       await plugin.stop();
       await hub.close();

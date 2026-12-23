@@ -2,7 +2,28 @@
 // Imported by both `runtime/` and `ui/` so `ui/` never performs non-type `runtime/` imports.
 
 export const DEEPANOBOT_HUB_PLUGIN_ID = "deepanobot-hub";
-export const DEEPANOBOT_HUB_VERSION = "0.1.6";
+export const DEEPANOBOT_HUB_VERSION = "0.1.7";
+
+export type HubEntityKind = "person" | "cat" | "dog";
+
+export function parseStrictHubEntityKind(raw: unknown): HubEntityKind | null {
+  if (raw === undefined || raw === null) return "person";
+  if (typeof raw !== "string") return null;
+  const norm = raw.trim().toLowerCase();
+  if (norm === "" || norm === "human" || norm === "person") return "person";
+  if (norm === "cat" || norm === "dog") return norm;
+  return null;
+}
+
+export function normalizeHubEntityKind(raw: unknown): HubEntityKind {
+  return parseStrictHubEntityKind(raw) ?? "person";
+}
+
+export function hubEntityKindLabel(kind: HubEntityKind): string {
+  if (kind === "cat") return "猫";
+  if (kind === "dog") return "狗";
+  return "人";
+}
 
 export type HubConnectionState =
   | "unpaired"
@@ -36,12 +57,21 @@ export interface HubRobotSummary {
   readonly estop: boolean;
   readonly companionPermitted: boolean;
   readonly isActive: boolean;
+  readonly personLocked?: boolean;
+  readonly activeTargetId?: string;
+  readonly activeTargetName?: string;
+  readonly activeTargetKind?: HubEntityKind;
+  readonly followTrackState?: string;
+  readonly activeTrackingSource?: string;
+  readonly followBackend?: string;
 }
 
 export interface HubPersonSummary {
   readonly id: string;
   readonly name: string;
   readonly anchorCount: number;
+  readonly entityKind: HubEntityKind;
+  readonly signatureFormat?: string;
 }
 
 export interface HubMapSummary {
@@ -182,7 +212,7 @@ export type DeepanoHubCommand =
   | { readonly type: "estop"; readonly reason?: string }
   | { readonly type: "set_mode"; readonly mode: string; readonly strategy?: string; readonly confirmInterrupt?: boolean }
   | { readonly type: "set_speed"; readonly gear: HubSpeedGear }
-  | { readonly type: "follow_person"; readonly personId: string; readonly personName: string; readonly confirmInterrupt?: boolean }
+  | { readonly type: "follow_person"; readonly personId: string; readonly personName: string; readonly entityKind?: HubEntityKind; readonly confirmInterrupt?: boolean }
   | { readonly type: "teleop_vector"; readonly speed: number; readonly turn: number }
   | { readonly type: "teleop_release" }
   | { readonly type: "refresh_snapshot"; readonly force?: boolean }
@@ -198,6 +228,18 @@ export function isRobotMappingMode(activeMode: string | undefined | null): boole
   const up = String(activeMode ?? "").trim().toUpperCase();
   if (!up) return false;
   return up.includes("MAP") || up.includes("EXPLORE");
+}
+
+export function isRobotFollowMode(activeMode: string | undefined | null): boolean {
+  const up = String(activeMode ?? "").trim().toUpperCase();
+  if (!up) return false;
+  return up === "FOLLOW" || up.includes("FOLLOW");
+}
+
+export function isRobotAutonomousDrivingMode(activeMode: string | undefined | null): boolean {
+  const up = String(activeMode ?? "").trim().toUpperCase();
+  if (!up) return false;
+  return isRobotFollowMode(up) || isRobotMappingMode(up) || up.includes("NAV") || up.includes("ROAM");
 }
 
 const VOICE_ESTOP_RE =

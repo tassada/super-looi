@@ -1,7 +1,7 @@
 {
   "x-spdx-license": "Apache-2.0",
   "protocol": "deepano.ws/1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "proto_ver": 1,
   "hmac_domain": "deepano-ws-v1",
   "lanes": {
@@ -90,6 +90,7 @@
     "slam.expansion.confirm",
     "robot.places.create",
     "robot.persons.enroll",
+    "robot.entities.enroll",
     "hub.robots.create",
     "hub.tasks.create"
   ],

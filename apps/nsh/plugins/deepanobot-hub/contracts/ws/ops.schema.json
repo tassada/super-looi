@@ -4,6 +4,10 @@
   "x-spdx-license": "Apache-2.0",
   "title": "deepano.ws/1 RPC Params & Event Payload Schemas",
   "$defs": {
+    "entity_kind": {
+      "type": "string",
+      "enum": ["person", "cat", "dog"]
+    },
     "robot.estop": {
       "type": "object",
       "additionalProperties": false,
@@ -51,6 +55,62 @@
       },
       "if": { "properties": { "mode": { "const": "MAP" } } },
       "then": { "required": ["strategy"] }
+    },
+    "robot.activity": {
+      "type": "object",
+      "required": ["activity"],
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "enum": ["INTERACT", "IDLE", "FOLLOW", "EXPLORE", "ROAM", "EXPLORE_REIMPL", "EXPLORE_EXHAUSTIVE", "ESTOP"]
+        },
+        "entity_id": { "type": "string", "maxLength": 64 },
+        "entity_kind": { "$ref": "#/$defs/entity_kind" },
+        "person_id": { "type": "string", "maxLength": 64 },
+        "person_name": { "type": "string", "maxLength": 64 },
+        "display_name": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 64 },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "robot.entities.list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entity_kind": { "$ref": "#/$defs/entity_kind" }
+      }
+    },
+    "robot.entities.enroll": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "person_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entity_kind": { "$ref": "#/$defs/entity_kind" },
+        "append": { "type": "boolean" },
+        "samples": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "timeout_sec": { "type": "number", "minimum": 1, "maximum": 60 }
+      }
+    },
+    "robot.entities.rename": {
+      "type": "object",
+      "required": ["entity_id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "robot.entities.delete": {
+      "type": "object",
+      "required": ["entity_id"],
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
     },
     "robot.policy.update": {
       "type": "object",

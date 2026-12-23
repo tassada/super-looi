@@ -110,6 +110,36 @@
       "desc": "Strict slam.relocalize_cancel request",
       "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "slam.relocalize_cancel", "params": { "reason": "user_cancel" } },
       "op_schema": "slam.relocalize_cancel"
+    },
+    {
+      "id": "V21-rpc-req-entities-list",
+      "desc": "List enrolled cat entities via robot.entities.list",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-9", "op": "robot.entities.list", "params": { "entity_kind": "cat" } },
+      "op_schema": "robot.entities.list"
+    },
+    {
+      "id": "V22-rpc-req-entities-enroll-cat",
+      "desc": "Enroll a household cat via robot.entities.enroll",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-10", "op": "robot.entities.enroll", "idempotency_key": "22222222-2222-4222-8222-222222222222", "params": { "display_name": "咪咪", "entity_kind": "cat", "samples": 3, "timeout_sec": 8 } },
+      "op_schema": "robot.entities.enroll"
+    },
+    {
+      "id": "V23-rpc-req-entities-rename",
+      "desc": "Rename enrolled entity via robot.entities.rename",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-11", "op": "robot.entities.rename", "params": { "entity_id": "cat_mimi_01", "name": "橘座" } },
+      "op_schema": "robot.entities.rename"
+    },
+    {
+      "id": "V24-rpc-req-entities-delete",
+      "desc": "Delete enrolled entity via robot.entities.delete",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-12", "op": "robot.entities.delete", "params": { "entity_id": "cat_mimi_01" } },
+      "op_schema": "robot.entities.delete"
+    },
+    {
+      "id": "V25-rpc-req-activity-follow-cat",
+      "desc": "Follow enrolled cat via robot.activity FOLLOW",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-13", "op": "robot.activity", "params": { "activity": "FOLLOW", "entity_id": "cat_mimi_01", "entity_kind": "cat", "person_name": "咪咪" } },
+      "op_schema": "robot.activity"
     }
   ]
 }

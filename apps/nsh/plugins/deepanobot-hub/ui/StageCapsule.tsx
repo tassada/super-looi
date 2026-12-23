@@ -4,6 +4,8 @@ import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   getActiveFloorLabel,
   getActiveRobot,
+  hubEntityKindLabel,
+  isRobotFollowMode,
   isRobotMappingMode,
   type DeepanoHubCommand,
   type DeepanoHubState,
@@ -28,6 +30,15 @@ export function DeepanoStageCapsule(props: {
     const r = robot();
     if (!online() || !r) return st().connectionState === "unpaired" ? "未连接小嘀" : "小嘀重连中";
     const bat = r.batteryPct !== null ? ` · ${r.batteryPct}%` : "";
+    if (isRobotFollowMode(r.activeMode)) {
+      const kindTag = hubEntityKindLabel(r.activeTargetKind ?? "person");
+      const targetStr = r.personLocked
+        ? `${r.activeTargetName || "目标"}(${kindTag})`
+        : r.followTrackState === "LOST"
+          ? "寻找中"
+          : "搜索中";
+      return `跟随 · ${targetStr}${bat}`;
+    }
     return `${r.activeMode} · ${getActiveFloorLabel(st())}${bat}`;
   };
 

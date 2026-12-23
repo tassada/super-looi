@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.7] - 2026-12-23
+
+- 对齐 V3 Stage 1 实体跟随（人/猫/狗）与协议契约 `v1.1.0`（同步 `contracts/` SSOT `SHA256SUMS`）：
+  - `contracts.ts` 新增 `HubEntityKind`（`person | cat | dog`）、`parseStrictHubEntityKind`、`isRobotFollowMode`、`isRobotAutonomousDrivingMode`，扩展 `HubPersonSummary` 与 `HubRobotSummary` 跟随遥测字段；
+  - `runtime/face-tracking.ts` 增加 `canEmitFaceMicroTurn` 模式硬互斥，在 `FOLLOW / MAP / NAV / ROAM` 自主驱动态即使 `companionPermitted` 滞后也严格禁止发送 `robot.drive` 脉冲；
+  - `runtime/index.ts` 按 `welcome.capabilities`（`entity_follow_v1`）协商调用 `robot.entities.list`、`follow_person` 透传 `entity_id/entity_kind` 并映射实时 `active_target_kind / follow_track_state / active_tracking_source`；
+  - `runtime/ai-tools.ts` 升级 `deepanobot_follow_person` 支持人/猫/狗实体且对未指定已建档 ID 的猫/狗请求 fail-closed（`ENTITY_ID_REQUIRED` / `ENTITY_KIND_MISMATCH`）；
+  - `ui/StageDrawer.tsx` 与 `ui/StageCapsule.tsx` 展示实体类别标签与跟随锁定摘要。
+
 ## [0.1.6] - 2026-12-19
 
 - 理解 A 持久 8 位主人密码与双端极简连接升级（零 Rust 宿主改动、零新增插件权限）：`contracts.ts` 裸非回环 IP 默认补全 `wss://<ip>:18443`，`HubHostProfile` 增按主机独立 `deviceId`，`pair_host` 支持 `mode: "auto"` 与 `joinPin`，新增 `selfRole`；`runtime/ws-client.ts` 与 `runtime/index.ts` 按 `challenge.claimed` 自动切换 `claim-code-v1` / `pair-code-v1`、每次重配独立轮换 `deviceId` 消除 `409`、`delete_host` 尽力调用 `hub.devices.revoke_self` 自注销并记录 `welcome.role`；`ui/SettingsView.tsx` 合并为单「连接」按钮（输 `000000` 或点「全新激活」展开 8 位主人密码输入框）、完善全中文报错并延后清空输入；`ui/StageCapsule.tsx` 未连接点击直达插件设置页；`ui/StageDrawer.tsx` S5 移除 `/cockpit` 按钮仅留「小嘀家网页管理台」二维码；同步 `contracts/` SSOT。

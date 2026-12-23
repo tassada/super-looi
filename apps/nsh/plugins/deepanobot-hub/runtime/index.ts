@@ -14,11 +14,13 @@ import {
   getActiveRobot,
   isRobotMappingMode,
   isVoiceEstopText,
+  normalizeHubEntityKind,
   normalizeHubWsUrl,
   normalizeSha256Hex,
   parseHubFloorplanScene,
   type DeepanoHubCommand,
   type DeepanoHubState,
+  type HubEntityKind,
   type HubHostProfile,
   type HubMapSummary,
   type HubPersonSummary,
@@ -80,6 +82,13 @@ function mapRobotsFromSnapshot(rawList: unknown, activeId: string | null): HubRo
       estop: Boolean(st.estop),
       companionPermitted: st.companion_permitted !== false,
       isActive: Boolean(r.is_active) || id === activeId,
+      personLocked: Boolean(st.person_locked),
+      activeTargetId: typeof st.person_id === "string" ? st.person_id : "",
+      activeTargetName: typeof st.person_name === "string" ? st.person_name : "",
+      activeTargetKind: normalizeHubEntityKind(st.active_target_kind),
+      followTrackState: typeof st.follow_track_state === "string" ? st.follow_track_state : "",
+      activeTrackingSource: typeof st.active_tracking_source === "string" ? st.active_tracking_source : "",
+      followBackend: typeof st.follow_backend === "string" ? st.follow_backend : "",
     });
   }
   return out;
@@ -145,6 +154,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   public readonly ws: DeepanoHubWsClient | null;
   private contextSlice?: PluginContextSlice;
   private stageDispose?: Dispose;
+  private hubSupportsEntityFollowV1 = false;
 
   constructor(
     private readonly ctx: PluginContext<DeepanoHubState>,
@@ -183,6 +193,8 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
               this.ws?.setToken(issued);
             }
             const role = typeof msg.role === "string" ? msg.role : null;
+            const caps = Array.isArray(msg.capabilities) ? msg.capabilities.map((c) => String(c)) : [];
+            this.hubSupportsEntityFollowV1 = caps.includes("entity_follow_v1");
             this.ctx.setState((prev) => ({ ...prev, selfRole: role }));
             if (msg.snapshot && typeof msg.snapshot === "object") {
               this.applySnapshot(msg.snapshot as Record<string, unknown>);
@@ -519,6 +531,8 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "follow_person": {
         if (!this.ws || !target) throw new Error("未连接机器人");
+        const matched = st.persons.find((p) => p.id === cmd.personId);
+        const effKind: HubEntityKind = cmd.entityKind ?? matched?.entityKind ?? "person";
         return this.runInterruptibleRpc(
           cmd,
           `跟随 ${cmd.personName}`,
@@ -527,8 +541,10 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
               "robot.activity",
               {
                 activity: "FOLLOW",
+                entity_id: cmd.personId,
                 person_id: cmd.personId,
                 person_name: cmd.personName,
+                ...(cmd.entityKind !== undefined || effKind !== "person" ? { entity_kind: effKind } : {}),
                 ...(cmd.confirmInterrupt ? { confirm_interrupt_task: true } : {}),
               },
               { target },
@@ -686,6 +702,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   }
 
   private resetRobotState(activeHostId: string | null): void {
+    this.hubSupportsEntityFollowV1 = false;
     this.ctx.setState((prev) => ({
       ...prev,
       activeHostId,
@@ -800,6 +817,17 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
                   batteryPct: typeof st.battery_pct === "number" ? Math.round(st.battery_pct) : r.batteryPct,
                   estop: typeof st.estop === "boolean" ? st.estop : r.estop,
                   companionPermitted: typeof st.companion_permitted === "boolean" ? st.companion_permitted : r.companionPermitted,
+                  personLocked: typeof st.person_locked === "boolean" ? st.person_locked : r.personLocked,
+                  activeTargetId: typeof st.person_id === "string" ? st.person_id : r.activeTargetId,
+                  activeTargetName: typeof st.person_name === "string" ? st.person_name : r.activeTargetName,
+                  activeTargetKind:
+                    typeof st.active_target_kind === "string"
+                      ? normalizeHubEntityKind(st.active_target_kind)
+                      : r.activeTargetKind,
+                  followTrackState: typeof st.follow_track_state === "string" ? st.follow_track_state : r.followTrackState,
+                  activeTrackingSource:
+                    typeof st.active_tracking_source === "string" ? st.active_tracking_source : r.activeTrackingSource,
+                  followBackend: typeof st.follow_backend === "string" ? st.follow_backend : r.followBackend,
                 }
               : r,
           ),
@@ -897,7 +925,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       const activeId = getActiveRobot(this.ctx.getState())?.id;
       const evRobotId = typeof data.robot_id === "string" ? data.robot_id : "";
       const matchesActive = !evRobotId || !activeId || evRobotId === activeId;
-      if (section === "persons" || section === "policy") void this.hydrateRobotAux();
+      if (section === "persons" || section === "entities" || section === "policy") void this.hydrateRobotAux();
       if (section === "places" || section === "map") {
         void this.refreshMaps();
         if (matchesActive && this.ctx.getState().stageMode === "S4") {
@@ -914,9 +942,10 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   private async hydrateRobotAux(): Promise<void> {
     const target = getActiveRobot(this.ctx.getState())?.id;
     if (!this.ws?.isCtrlConnected() || !target) return;
+    const listOp = this.hubSupportsEntityFollowV1 ? "robot.entities.list" : "robot.persons.list";
     const [pol, prs] = await Promise.allSettled([
       this.ws.rpc<Record<string, unknown>>("robot.policy.get", {}, { target }),
-      this.ws.rpc<Record<string, unknown>>("robot.persons.list", {}, { target }),
+      this.ws.rpc<Record<string, unknown>>(listOp, {}, { target }),
     ]);
     this.ctx.setState((prev) => {
       let speedGear = prev.speedGear;
@@ -926,12 +955,23 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         if (g === "gentle" || g === "standard" || g === "agile" || g === "high") speedGear = g as HubSpeedGear;
       }
       let persons = prev.persons;
-      if (prs.status === "fulfilled" && Array.isArray(prs.value.persons)) {
-        persons = (prs.value.persons as Array<Record<string, unknown>>).map((p): HubPersonSummary => ({
-          id: String(p.id ?? ""),
-          name: String(p.name ?? ""),
-          anchorCount: Number(p.anchor_count ?? 0),
-        })).filter((p) => Boolean(p.id));
+      if (prs.status === "fulfilled") {
+        const rawList = Array.isArray(prs.value.entities)
+          ? prs.value.entities
+          : Array.isArray(prs.value.persons)
+            ? prs.value.persons
+            : null;
+        if (rawList) {
+          persons = (rawList as Array<Record<string, unknown>>)
+            .map((p): HubPersonSummary => ({
+              id: String(p.entity_id ?? p.id ?? ""),
+              name: String(p.name ?? ""),
+              anchorCount: Number(p.anchor_count ?? 0),
+              entityKind: normalizeHubEntityKind(p.entity_kind),
+              ...(typeof p.signature_format === "string" ? { signatureFormat: p.signature_format } : {}),
+            }))
+            .filter((p) => Boolean(p.id));
+        }
       }
       return { ...prev, speedGear, persons };
     });

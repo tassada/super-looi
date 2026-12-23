@@ -112,6 +112,24 @@
       "desc": "Reject removed dead angle_rad parameter on strict safety op robot.step_move",
       "frame": { "v": "1.0", "type": "rpc.req", "id": "r-8", "op": "robot.step_move", "params": { "direction": "forward", "distance_m": 0.1, "angle_rad": 0.5 } },
       "op_schema": "robot.step_move"
+    },
+    {
+      "id": "I22-entities-enroll-invalid-kind",
+      "desc": "Reject unsupported entity_kind on robot.entities.enroll",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-9", "op": "robot.entities.enroll", "params": { "display_name": "鹦鹉", "entity_kind": "bird" } },
+      "op_schema": "robot.entities.enroll"
+    },
+    {
+      "id": "I23-entities-rename-missing-name",
+      "desc": "Reject robot.entities.rename missing required name",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-10", "op": "robot.entities.rename", "params": { "entity_id": "cat_mimi_01" } },
+      "op_schema": "robot.entities.rename"
+    },
+    {
+      "id": "I24-activity-follow-invalid-kind",
+      "desc": "Reject invalid entity_kind on robot.activity FOLLOW",
+      "frame": { "v": "1.0", "type": "rpc.req", "id": "r-11", "op": "robot.activity", "params": { "activity": "FOLLOW", "entity_id": "pet_1", "entity_kind": "rabbit" } },
+      "op_schema": "robot.activity"
     }
   ]
 }

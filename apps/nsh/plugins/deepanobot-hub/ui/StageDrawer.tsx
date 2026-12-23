@@ -6,6 +6,7 @@ import type { PluginViewContext, StageDrawerDetent } from "../../../ui/plugins/u
 import {
   deriveCompanionHttpUrl,
   getActiveRobot,
+  hubEntityKindLabel,
   isRobotMappingMode,
   type DeepanoHubCommand,
   type DeepanoHubState,
@@ -144,9 +145,9 @@ export function DeepanoStageDrawer(props: {
           </View>
 
           <View class="w-44 gap-2">
-            <Text class="text-stage-muted text-xs">找谁跟随</Text>
+            <Text class="text-stage-muted text-xs">跟随对象（人/猫/狗）</Text>
             <View class="flex-row gap-1.5 flex-wrap">
-              <Each of={st().persons.slice(0, 4)} key={(p) => p.id}>
+              <Each of={st().persons.slice(0, 6)} key={(p) => p.id}>
                 {(p) => (
                   <Button
                     testID={`deepano-follow-${p().id}`}
@@ -156,12 +157,14 @@ export function DeepanoStageDrawer(props: {
                         type: "follow_person",
                         personId: p().id,
                         personName: p().name,
+                        entityKind: p().entityKind,
                       })
                     }
-                    class="w-9 h-9 rounded-full bg-stage-mist-bg border border-stage-mist-border items-center justify-center"
+                    class="px-2 h-9 rounded-full bg-stage-mist-bg border border-stage-mist-border items-center justify-center flex-row gap-1"
                   >
+                    <Text class="text-stage-muted text-xs">{hubEntityKindLabel(p().entityKind)}</Text>
                     <Text class="text-stage-fg text-xs font-bold">
-                      {(p().name || "?").slice(0, 1).toUpperCase()}
+                      {(p().name || "?").slice(0, 2).toUpperCase()}
                     </Text>
                   </Button>
                 )}

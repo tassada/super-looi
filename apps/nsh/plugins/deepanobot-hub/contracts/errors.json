@@ -1,6 +1,6 @@
 {
   "x-spdx-license": "Apache-2.0",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "categories": [
     "auth",
     "forbidden",
@@ -54,7 +54,10 @@
     "LANE_READONLY": { "category": "forbidden", "http_status": 403, "retryable": false },
     "KEEPOUT_IMMUTABLE": { "category": "forbidden", "http_status": 403, "retryable": false },
     "MCP_TOOL_DISABLED": { "category": "forbidden", "http_status": 403, "retryable": false },
+    "MCP_HIGH_RISK_DISALLOWED": { "category": "forbidden", "http_status": 403, "retryable": false },
     "VALIDATION_INVALID_ARG": { "category": "validation", "http_status": 400, "retryable": false },
+    "INVALID_ENTITY_KIND": { "category": "validation", "http_status": 400, "retryable": false },
+    "ENTITY_ID_REQUIRED": { "category": "validation", "http_status": 400, "retryable": false },
     "VALIDATION_MISSING_CLIENT_ID": { "category": "validation", "http_status": 400, "retryable": false },
     "VALIDATION_SSRF_BLOCKED": { "category": "validation", "http_status": 400, "retryable": false },
     "VALIDATION_UNSUPPORTED_OP": { "category": "validation", "http_status": 400, "retryable": false },
@@ -70,6 +73,7 @@
     "ESTOP_ACTIVE": { "category": "conflict", "http_status": 409, "retryable": true },
     "HUMAN_RECENTLY_ACTIVE": { "category": "conflict", "http_status": 409, "retryable": true },
     "IDEMPOTENCY_CONFLICT": { "category": "conflict", "http_status": 409, "retryable": false },
+    "ENTITY_KIND_MISMATCH": { "category": "conflict", "http_status": 409, "retryable": false },
     "TX_IN_PROGRESS": { "category": "conflict", "http_status": 409, "retryable": true },
     "SLAM_INVALID_TRANSITION": { "category": "conflict", "http_status": 409, "retryable": false },
     "SLAM_NOT_LOCALIZED": { "category": "conflict", "http_status": 409, "retryable": true },

@@ -1,5 +1,10 @@
 import type { EffectScope, FaceLease, PluginFaceCapability } from "../../../runtime/plugins/contracts.js";
-import { getActiveRobot, type DeepanoHubState } from "../contracts.js";
+import {
+  getActiveRobot,
+  isRobotAutonomousDrivingMode,
+  type DeepanoHubState,
+  type HubRobotSummary,
+} from "../contracts.js";
 import type { DeepanoHubWsClient } from "./ws-client.js";
 
 export interface MirroredFaceMicroTurnInput {
@@ -62,6 +67,23 @@ export function computeMirroredFaceMicroTurn(input: MirroredFaceMicroTurnInput):
   return { gazeX, gazeY, deltaYawDeg, shouldDrive: Math.abs(uAng) > 0, uAng };
 }
 
+export function canEmitFaceMicroTurn(
+  st: Pick<DeepanoHubState, "bleYielded">,
+  robot: Pick<HubRobotSummary, "connected" | "estop" | "companionPermitted" | "activeMode"> | null | undefined,
+  isTeleopActive: boolean,
+): boolean {
+  if (st.bleYielded || !robot || !robot.connected || robot.estop || !robot.companionPermitted) {
+    return false;
+  }
+  if (isRobotAutonomousDrivingMode(robot.activeMode)) {
+    return false;
+  }
+  if (isTeleopActive) {
+    return false;
+  }
+  return true;
+}
+
 export function attachMirroredFaceTracker(opts: {
   readonly service: PersonTrackerServiceLike;
   readonly face?: PluginFaceCapability;
@@ -108,7 +130,8 @@ export function attachMirroredFaceTracker(opts: {
           lastDriveAtMs,
         });
         faceLease?.setGaze({ x: out.gazeX, y: out.gazeY });
-        if (out.shouldDrive && opts.ws?.isCtrlConnected() && !opts.ws.isTeleopActive()) {
+        const canDrive = canEmitFaceMicroTurn(st, robot, Boolean(opts.ws?.isTeleopActive()));
+        if (out.shouldDrive && canDrive && opts.ws?.isCtrlConnected()) {
           if (opts.ws.sendDrivePulse(0, out.uAng, { target: robot.id, ttlMs: 220 })) {
             lastDriveAtMs = nowMs;
           }

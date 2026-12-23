@@ -1,6 +1,12 @@
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { PluginTaskTool } from "../../../runtime/plugins/contracts.js";
-import { getActiveFloorLabel, getActiveRobot, type DeepanoHubState } from "../contracts.js";
+import {
+  getActiveFloorLabel,
+  getActiveRobot,
+  parseStrictHubEntityKind,
+  type DeepanoHubState,
+  type HubEntityKind,
+} from "../contracts.js";
 import type { DeepanoHubWsClient } from "./ws-client.js";
 
 const emptyParams = obj({});
@@ -14,8 +20,11 @@ const gotoPlaceParams = obj({
   y: opt(num()),
 });
 const followPersonParams = obj({
+  entity_id: opt(str()),
   person_id: opt(str()),
-  person_name: str(),
+  entity_kind: opt(oneOf(["person", "cat", "dog"] as const)),
+  person_name: opt(str()),
+  name: opt(str()),
 });
 
 function jsonResult(value: unknown) {
@@ -61,6 +70,7 @@ export function buildDeepanoHubTaskTools(deps: {
           expansionActive: st.expansionActive,
           robot,
           persons: st.persons,
+          entities: st.persons,
           maps: st.maps,
         });
       },
@@ -106,21 +116,59 @@ export function buildDeepanoHubTaskTools(deps: {
     },
     {
       name: "deepanobot_follow_person",
-      label: "Follow Family Member",
-      description: "Start person following for a registered household member on DeepanoBot.",
+      label: "Follow Family Member or Pet",
+      description: "Start following a registered household person, cat, or dog (or nearest person when entity_kind is person) on DeepanoBot.",
       parameters: followPersonParams,
       exposure: "deferred",
       namespace,
       execute: async (_id, raw) => {
-        const args = raw as { person_id?: string; person_name: string };
+        const args = raw as {
+          entity_id?: string;
+          person_id?: string;
+          entity_kind?: HubEntityKind;
+          person_name?: string;
+          name?: string;
+        };
         const robot = requireRobotTarget();
-        const hit = deps.getState().persons.find((p) => p.id === args.person_id || p.name === args.person_name);
+        const explicitKind = args.entity_kind !== undefined;
+        const parsedKind = parseStrictHubEntityKind(args.entity_kind);
+        if (parsedKind === null) {
+          throw new Error(`INVALID_ENTITY_KIND: unsupported entity_kind '${String(args.entity_kind)}'`);
+        }
+        const rawId = (args.entity_id ?? args.person_id ?? "").trim();
+        const cleanId = rawId.toLowerCase() === "nearest" || rawId.toLowerCase() === "any" ? "" : rawId;
+        const rawName = (args.person_name ?? args.name ?? "").trim();
+        const allEntities = deps.getState().persons;
+        const hit = cleanId
+          ? allEntities.find((p) => p.id === cleanId)
+          : rawName
+            ? allEntities.find(
+                (p) => (!explicitKind || p.entityKind === parsedKind) && p.name.toLowerCase() === rawName.toLowerCase(),
+              ) ??
+              allEntities.find(
+                (p) => (!explicitKind || p.entityKind === parsedKind) && p.name.toLowerCase().includes(rawName.toLowerCase()),
+              )
+            : undefined;
+        if (hit && explicitKind && hit.entityKind !== parsedKind) {
+          throw new Error(
+            `ENTITY_KIND_MISMATCH: entity '${hit.id}' is '${hit.entityKind}', not '${parsedKind}'`,
+          );
+        }
+        const resolvedId = cleanId || hit?.id || "";
+        const resolvedName = rawName || hit?.name || "";
+        const resolvedKind: HubEntityKind = hit?.entityKind ?? parsedKind;
+        if (!resolvedId && !resolvedName && resolvedKind !== "person") {
+          throw new Error(
+            `ENTITY_ID_REQUIRED: following a ${resolvedKind} requires an enrolled entity_id or name`,
+          );
+        }
         const res = await deps.ws!.rpc(
           "robot.activity",
           {
             activity: "FOLLOW",
-            person_id: args.person_id ?? hit?.id ?? "",
-            person_name: args.person_name,
+            ...(resolvedId ? { entity_id: resolvedId, person_id: resolvedId } : { person_id: "" }),
+            ...(explicitKind || resolvedKind !== "person" ? { entity_kind: resolvedKind } : {}),
+            ...(resolvedName ? { person_name: resolvedName } : {}),
           },
           { target: robot.id },
         );
