@@ -18,11 +18,13 @@ import {
   normalizeHubWsUrl,
   normalizeSha256Hex,
   parseHubFloorplanScene,
+  parsePendingDraftFromDsn,
   type DeepanoHubCommand,
   type DeepanoHubState,
   type HubEntityKind,
   type HubHostProfile,
   type HubMapSummary,
+  type HubPendingDraftSummary,
   type HubPersonSummary,
   type HubRobotSummary,
   type HubSpeedGear,
@@ -131,6 +133,11 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     maxMaps: 4,
     expansionActive: false,
     activeTxId: "",
+    draftSubmapActive: false,
+    draftContinuityBroken: false,
+    hasPendingDraft: false,
+    pendingDraft: null,
+    confirmAbortPending: false,
     pendingProposal: null,
     pendingInterruptConfirm: null,
     mapSnapshot: null,
@@ -138,6 +145,7 @@ export function readInitialState(storage: PluginStorage): DeepanoHubState {
     lastEstopMs: null,
     preemptionNotice: null,
     preemptResetSeq: 0,
+    outfitLearnedNotice: null,
   };
 }
 
@@ -148,6 +156,7 @@ export interface DeepanoHubPluginOptions {
   readonly bulkIdleMs?: number;
   readonly rpcTimeoutMs?: number;
   readonly reconnectBaseMs?: number;
+  readonly outfitNoticeDurationMs?: number;
 }
 
 export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknown> {
@@ -155,11 +164,15 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   private contextSlice?: PluginContextSlice;
   private stageDispose?: Dispose;
   private hubSupportsEntityFollowV1 = false;
+  private outfitNoticeTimer?: ReturnType<typeof setTimeout>;
+  private readonly outfitNoticeDurationMs: number;
+  private announcedPendingDraftId = "";
 
   constructor(
     private readonly ctx: PluginContext<DeepanoHubState>,
     opts: DeepanoHubPluginOptions = {},
   ) {
+    this.outfitNoticeDurationMs = Math.max(200, opts.outfitNoticeDurationMs ?? 8_000);
     const init = ctx.getState();
     this.ws = ctx.network
       ? new DeepanoHubWsClient({
@@ -262,6 +275,13 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
             buildDeepanoHubTaskTools({
               getState: () => this.ctx.getState(),
               ws: this.ws,
+              onUndoOutfitSuccess: (personId) => {
+                if (this.ctx.getState().outfitLearnedNotice?.personId === personId) {
+                  this.clearOutfitNoticeTimer();
+                  this.ctx.setState((prev) => ({ ...prev, outfitLearnedNotice: null }));
+                }
+                void this.hydrateRobotAux();
+              },
             }),
         },
         this.ctx.scope,
@@ -305,7 +325,15 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     this.connectActiveHost(true);
   }
 
+  private clearOutfitNoticeTimer(): void {
+    if (this.outfitNoticeTimer !== undefined) {
+      clearTimeout(this.outfitNoticeTimer);
+      this.outfitNoticeTimer = undefined;
+    }
+  }
+
   public async stop(): Promise<void> {
+    this.clearOutfitNoticeTimer();
     this.releaseStage();
     this.ctx.stage?.setResumableSession(null);
     await this.ws?.stop();
@@ -485,12 +513,20 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         return { ok: true };
       }
       case "select_robot": {
+        this.clearOutfitNoticeTimer();
+        this.announcedPendingDraftId = "";
         this.ctx.setState((prev) => ({
           ...prev,
           activeRobotId: cmd.robotId,
           robots: prev.robots.map((r) => ({ ...r, isActive: r.id === cmd.robotId })),
           mapSnapshot: null,
           pendingProposal: null,
+          draftSubmapActive: false,
+          draftContinuityBroken: false,
+          hasPendingDraft: false,
+          pendingDraft: null,
+          confirmAbortPending: false,
+          outfitLearnedNotice: null,
         }));
         void this.hydrateRobotAux();
         return { ok: true };
@@ -595,10 +631,29 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         }
         return r;
       }
+      case "request_abort_confirm": {
+        this.ctx.setState((prev) => ({ ...prev, confirmAbortPending: true }));
+        return { ok: true };
+      }
+      case "cancel_abort_confirm": {
+        this.ctx.setState((prev) => ({ ...prev, confirmAbortPending: false }));
+        return { ok: true };
+      }
       case "expansion_action": {
         if (!this.ws || !target) throw new Error("未连接机器人");
+        this.ctx.setState((prev) => (prev.confirmAbortPending ? { ...prev, confirmAbortPending: false } : prev));
         const inMapMode = isRobotMappingMode(robot?.activeMode);
         const txId = st.activeTxId.trim();
+        if (cmd.action === "seal" || (cmd.action === "commit" && st.draftSubmapActive)) {
+          if (inMapMode) {
+            const r = await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
+            this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
+            return r;
+          }
+          const r = await this.ws.rpc("slam.expansion.seal", { draft_strategy: 0 }, { target });
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
+          return r;
+        }
         if (cmd.action === "commit") {
           if (!inMapMode) {
             await this.ws.rpc("slam.expansion.commit", {}, { target });
@@ -620,7 +675,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
             { mode: "IDLE", abort_tx: true, ...(txId ? { expected_tx_id: txId } : {}) },
             { target },
           );
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "" }));
+          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
           return r;
         }
         const op = `slam.expansion.${cmd.action}`;
@@ -654,6 +709,30 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       case "nav_cancel": {
         if (!this.ws || !target) throw new Error("未连接机器人");
         return this.ws.rpc("robot.nav.cancel", { reason: "plugin_cancel" }, { target });
+      }
+      case "undo_outfit": {
+        if (!this.ws || !target) throw new Error("未连接机器人");
+        this.clearOutfitNoticeTimer();
+        this.ctx.setState((prev) => (prev.outfitLearnedNotice ? { ...prev, outfitLearnedNotice: null } : prev));
+        const res = await this.ws.rpc(
+          "robot.entities.undo_outfit",
+          {
+            entity_id: cmd.personId,
+            ...(typeof cmd.expectedWardrobeEpoch === "number" &&
+            Number.isSafeInteger(cmd.expectedWardrobeEpoch) &&
+            cmd.expectedWardrobeEpoch >= 1
+              ? { expected_wardrobe_epoch: cmd.expectedWardrobeEpoch }
+              : {}),
+          },
+          { target },
+        );
+        void this.hydrateRobotAux();
+        return res;
+      }
+      case "dismiss_outfit_notice": {
+        this.clearOutfitNoticeTimer();
+        this.ctx.setState((prev) => (prev.outfitLearnedNotice ? { ...prev, outfitLearnedNotice: null } : prev));
+        return { ok: true };
       }
       case "confirm_pending_interrupt": {
         const pending = st.pendingInterruptConfirm;
@@ -702,6 +781,8 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   }
 
   private resetRobotState(activeHostId: string | null): void {
+    this.clearOutfitNoticeTimer();
+    this.announcedPendingDraftId = "";
     this.hubSupportsEntityFollowV1 = false;
     this.ctx.setState((prev) => ({
       ...prev,
@@ -718,10 +799,32 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       totalMapBytes: 0,
       expansionActive: false,
       activeTxId: "",
+      draftSubmapActive: false,
+      draftContinuityBroken: false,
+      hasPendingDraft: false,
+      pendingDraft: null,
+      confirmAbortPending: false,
       pendingProposal: null,
       pendingInterruptConfirm: null,
       mapSnapshot: null,
+      outfitLearnedNotice: null,
     }));
+  }
+
+  private maybeAnnouncePendingDraft(draft: HubPendingDraftSummary | null): void {
+    if (!draft || !draft.draftId) return;
+    if (this.announcedPendingDraftId === draft.draftId) return;
+    this.announcedPendingDraftId = draft.draftId;
+    if (!this.ctx.ai || this.ctx.ai.isQuietHoursNow()) return;
+    const areaTxt = draft.draftAreaM2 > 0 ? `约 ${draft.draftAreaM2.toFixed(1)} 平方米` : `${draft.draftNodeCount} 帧`;
+    void this.ctx.ai
+      .speak({
+        spokenText: `小嘀有一份待处理的新增地图，${areaTxt}，请打开小嘀家网页确认合并、替换或丢弃。`,
+        delivery: "when_idle",
+        respectQuietHours: true,
+        verbatim: true,
+      })
+      .catch(() => {});
   }
 
   private persistActiveHostTlsPin(rawSha256: string): void {
@@ -770,6 +873,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     const activeDsn = activeState?.dsn_slam && typeof activeState.dsn_slam === "object"
       ? (activeState.dsn_slam as Record<string, unknown>)
       : null;
+    const parsedDraft = parsePendingDraftFromDsn(activeDsn);
     this.ctx.setState((prev) => ({
       ...prev,
       robots,
@@ -783,7 +887,16 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       ...(activeDsn && typeof activeDsn.map_uid === "string" && activeDsn.map_uid
         ? { activeMapUid: activeDsn.map_uid }
         : {}),
+      ...(parsedDraft.hasDraftFields
+        ? {
+            draftSubmapActive: parsedDraft.draftSubmapActive,
+            draftContinuityBroken: parsedDraft.draftContinuityBroken,
+            hasPendingDraft: parsedDraft.hasPendingDraft,
+            pendingDraft: parsedDraft.pendingDraft,
+          }
+        : {}),
     }));
+    if (parsedDraft.hasPendingDraft) this.maybeAnnouncePendingDraft(parsedDraft.pendingDraft);
     this.syncContextSlice();
   }
 
@@ -803,8 +916,11 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         st.dsn_slam && typeof st.dsn_slam === "object" && !Array.isArray(st.dsn_slam)
           ? (st.dsn_slam as Record<string, unknown>)
           : null;
+      const parsedDraft = parsePendingDraftFromDsn(dsn);
+      let activeUpdated = false;
       this.ctx.setState((prev) => {
         const isActive = (prev.activeRobotId ?? prev.robots[0]?.id ?? "") === rid;
+        activeUpdated = isActive;
         const nextUid = dsn && typeof dsn.map_uid === "string" && dsn.map_uid ? dsn.map_uid : "";
         return {
           ...prev,
@@ -838,8 +954,20 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
             ? { activeTxId: dsn.active_tx_id }
             : {}),
           ...(isActive && nextUid ? { activeMapUid: nextUid } : {}),
+          ...(isActive && parsedDraft.hasDraftFields
+            ? {
+                draftSubmapActive: parsedDraft.draftSubmapActive,
+                draftContinuityBroken: parsedDraft.draftContinuityBroken,
+                hasPendingDraft: parsedDraft.hasPendingDraft,
+                pendingDraft: parsedDraft.pendingDraft,
+              }
+            : {}),
         };
       });
+      if (activeUpdated && parsedDraft.hasDraftFields) {
+        if (parsedDraft.hasPendingDraft) this.maybeAnnouncePendingDraft(parsedDraft.pendingDraft);
+        this.syncContextSlice();
+      }
       return;
     }
     if (topic === "robot.connection" && typeof data.robot_id === "string") {
@@ -863,9 +991,35 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }));
       return;
     }
+    if (topic === "slam.pending_draft_ready") {
+      const curState = this.ctx.getState();
+      const activeId = getActiveRobot(curState)?.id;
+      const evRobotId = typeof data.robot_id === "string" ? data.robot_id : "";
+      if (evRobotId && activeId && evRobotId !== activeId) return;
+      const parsed = parsePendingDraftFromDsn({
+        ...data,
+        has_pending_draft: true,
+      });
+      if (parsed.hasPendingDraft && parsed.pendingDraft) {
+        this.ctx.setState((prev) => ({
+          ...prev,
+          expansionActive: false,
+          activeTxId: "",
+          draftSubmapActive: false,
+          draftContinuityBroken: false,
+          confirmAbortPending: false,
+          hasPendingDraft: true,
+          pendingDraft: parsed.pendingDraft,
+        }));
+        this.maybeAnnouncePendingDraft(parsed.pendingDraft);
+        this.syncContextSlice();
+      }
+      return;
+    }
     if (topic === "slam.status") {
       const wrap = data.status && typeof data.status === "object" ? (data.status as Record<string, unknown>) : data;
       const inner = wrap.status && typeof wrap.status === "object" ? (wrap.status as Record<string, unknown>) : wrap;
+      const parsedDraft = parsePendingDraftFromDsn(inner);
       const nextUid =
         typeof inner.map_uid === "string" && inner.map_uid
           ? inner.map_uid
@@ -883,8 +1037,18 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
           ...(mapSwitched ? { mapSnapshot: null, pendingProposal: null } : {}),
           ...(typeof inner.expansion_active === "boolean" ? { expansionActive: inner.expansion_active } : {}),
           ...(typeof inner.active_tx_id === "string" ? { activeTxId: inner.active_tx_id } : {}),
+          ...(parsedDraft.hasDraftFields
+            ? {
+                draftSubmapActive: parsedDraft.draftSubmapActive,
+                draftContinuityBroken: parsedDraft.draftContinuityBroken,
+                hasPendingDraft: parsedDraft.hasPendingDraft,
+                pendingDraft: parsedDraft.pendingDraft,
+              }
+            : {}),
         };
       });
+      if (parsedDraft.hasPendingDraft) this.maybeAnnouncePendingDraft(parsedDraft.pendingDraft);
+      if (parsedDraft.hasDraftFields) this.syncContextSlice();
       if (mapSwitched && this.ctx.getState().stageMode === "S4") {
         void this.refreshSnapshot(true);
       }
@@ -933,9 +1097,47 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
         }
       }
       if (section === "floorplan" && matchesActive) {
-        // Instant automatic floorplan sync (< 500 ms, zero PNG re-transfer when image unchanged!)
         void this.refreshSnapshot(false);
       }
+      return;
+    }
+    if (topic === "robot.body_event") {
+      const curState = this.ctx.getState();
+      const activeId = getActiveRobot(curState)?.id;
+      const evRobotId = typeof data.robot_id === "string" ? data.robot_id : "";
+      if (evRobotId && activeId && evRobotId !== activeId) return;
+      const ev = data.event && typeof data.event === "object" ? (data.event as Record<string, unknown>) : data;
+      if (ev.event !== "SOCIAL_OUTFIT_LEARNED") return;
+      const evData = ev.data && typeof ev.data === "object" ? (ev.data as Record<string, unknown>) : ev;
+      const personId = String(evData.person_id ?? evData.entity_id ?? "").trim();
+      if (!personId) return;
+      const matched = curState.persons.find((p) => p.id === personId);
+      const personName = String(evData.person_name ?? "").trim() || matched?.name || "家人";
+      const rawEpoch = evData.wardrobe_epoch;
+      const wardrobeEpoch =
+        typeof rawEpoch === "number" && Number.isSafeInteger(rawEpoch) && rawEpoch >= 1
+          ? rawEpoch
+          : matched?.wardrobeEpoch ?? 1;
+      this.clearOutfitNoticeTimer();
+      const expiresAtMs = Date.now() + this.outfitNoticeDurationMs;
+      this.ctx.setState((prev) => ({
+        ...prev,
+        outfitLearnedNotice: {
+          personId,
+          personName,
+          wardrobeEpoch,
+          expiresAtMs,
+        },
+      }));
+      this.outfitNoticeTimer = setTimeout(() => {
+        this.outfitNoticeTimer = undefined;
+        this.ctx.setState((prev) =>
+          prev.outfitLearnedNotice?.expiresAtMs === expiresAtMs
+            ? { ...prev, outfitLearnedNotice: null }
+            : prev,
+        );
+      }, this.outfitNoticeDurationMs);
+      void this.hydrateRobotAux();
     }
   }
 
@@ -969,11 +1171,26 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
               anchorCount: Number(p.anchor_count ?? 0),
               entityKind: normalizeHubEntityKind(p.entity_kind),
               ...(typeof p.signature_format === "string" ? { signatureFormat: p.signature_format } : {}),
+              ...(typeof p.face_enrolled === "boolean" ? { faceEnrolled: p.face_enrolled } : {}),
+              ...(typeof p.can_undo_outfit === "boolean" ? { canUndoOutfit: p.can_undo_outfit } : {}),
+              ...(typeof p.wardrobe_epoch === "number" && Number.isSafeInteger(p.wardrobe_epoch)
+                ? { wardrobeEpoch: p.wardrobe_epoch }
+                : {}),
             }))
             .filter((p) => Boolean(p.id));
         }
       }
-      return { ...prev, speedGear, persons };
+      const curNotice = prev.outfitLearnedNotice;
+      let nextNotice = curNotice;
+      if (curNotice) {
+        const hit = persons.find((p) => p.id === curNotice.personId);
+        if (!hit || hit.canUndoOutfit === false) {
+          nextNotice = null;
+        } else if (hit.name && curNotice.personName === "家人") {
+          nextNotice = { ...curNotice, personName: hit.name };
+        }
+      }
+      return { ...prev, speedGear, persons, outfitLearnedNotice: nextNotice };
     });
     void this.ws.rpc("slam.subscribe", {}, { target }).catch(() => {});
   }
@@ -1162,7 +1379,13 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
     }
     const r = getActiveRobot(st);
     if (!r) return "[DeepanoBot Hub] connected (no robot)";
-    return `[DeepanoBot Hub] ${r.name} | mode=${r.activeMode} | floor=${getActiveFloorLabel(st)} | battery=${r.batteryPct ?? "--"}% | ble_yielded=${st.bleYielded}`;
+    const draftPart =
+      st.hasPendingDraft && st.pendingDraft
+        ? ` | pending_draft=${st.pendingDraft.draftId}(${st.pendingDraft.draftNodeCount}nodes,${st.pendingDraft.draftAreaM2.toFixed(1)}m2,awaiting_web_confirm)`
+        : st.draftSubmapActive
+          ? " | draft_submap_active=true"
+          : "";
+    return `[DeepanoBot Hub] ${r.name} | mode=${r.activeMode} | floor=${getActiveFloorLabel(st)} | battery=${r.batteryPct ?? "--"}% | ble_yielded=${st.bleYielded}${draftPart}`;
   }
 
   private syncContextSlice(): void {

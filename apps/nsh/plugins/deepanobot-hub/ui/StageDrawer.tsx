@@ -50,16 +50,23 @@ export function DeepanoStageDrawer(props: {
                 <Button
                   testID={`deepano-peek-mode-${m().id}`}
                   disabled={!online()}
-                  onPress={() =>
+                  onPress={() => {
+                    if (m().id === "MAP" && st().hasPendingDraft) {
+                      props.ctx.notify("有待处理的新增地图，请扫码打开小嘀家网页确认");
+                      void props.ctx.sendCommand({ type: "set_stage_mode", mode: "S5" });
+                      return;
+                    }
                     void props.ctx.sendCommand({
                       type: "set_mode",
                       mode: m().id,
                       ...(m().id === "MAP" ? { strategy: "manual" } : {}),
-                    })
-                  }
+                    });
+                  }}
                   class={`flex-1 py-2 rounded-xl border items-center ${(m().id === "MAP" ? isRobotMappingMode(mode()) : mode().includes(m().id)) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
                 >
-                  <Text class="text-stage-fg text-xs font-semibold">{m().label}</Text>
+                  <Text class="text-stage-fg text-xs font-semibold">
+                    {m().id === "MAP" && st().hasPendingDraft ? "审阅新图" : m().label}
+                  </Text>
                 </Button>
               )}
             </Each>
@@ -114,16 +121,23 @@ export function DeepanoStageDrawer(props: {
                   <Button
                     testID={`deepano-s3-mode-${m().id}`}
                     disabled={!online()}
-                    onPress={() =>
+                    onPress={() => {
+                      if (m().id === "MAP" && st().hasPendingDraft) {
+                        props.ctx.notify("有待处理的新增地图，请扫码打开小嘀家网页确认");
+                        void props.ctx.sendCommand({ type: "set_stage_mode", mode: "S5" });
+                        return;
+                      }
                       void props.ctx.sendCommand({
                         type: "set_mode",
                         mode: m().id,
                         ...(m().id === "MAP" ? { strategy: "manual" } : {}),
-                      })
-                    }
+                      });
+                    }}
                     class={`flex-1 py-1.5 rounded-xl border items-center ${(m().id === "MAP" ? isRobotMappingMode(mode()) : mode().includes(m().id)) ? "bg-stage-mist-bg border-stage-mist-border" : "bg-stage-tile border-stage-pill-border"}`}
                   >
-                    <Text class="text-stage-fg text-xs font-medium">{m().label}</Text>
+                    <Text class="text-stage-fg text-xs font-medium">
+                      {m().id === "MAP" && st().hasPendingDraft ? "审阅" : m().label}
+                    </Text>
                   </Button>
                 )}
               </Each>
@@ -146,30 +160,46 @@ export function DeepanoStageDrawer(props: {
 
           <View class="w-44 gap-2">
             <Text class="text-stage-muted text-xs">跟随对象（人/猫/狗）</Text>
-            <View class="flex-row gap-1.5 flex-wrap">
-              <Each of={st().persons.slice(0, 6)} key={(p) => p.id}>
-                {(p) => (
+            <If
+              when={st().persons.length > 0}
+              else={
+                <View class="gap-1.5">
+                  <Text class="text-stage-muted text-xs">尚未添加成员</Text>
                   <Button
-                    testID={`deepano-follow-${p().id}`}
-                    disabled={!online()}
-                    onPress={() =>
-                      void props.ctx.sendCommand({
-                        type: "follow_person",
-                        personId: p().id,
-                        personName: p().name,
-                        entityKind: p().entityKind,
-                      })
-                    }
-                    class="px-2 h-9 rounded-full bg-stage-mist-bg border border-stage-mist-border items-center justify-center flex-row gap-1"
+                    testID="deepano-s3-empty-persons-qr"
+                    onPress={() => void props.ctx.sendCommand({ type: "set_stage_mode", mode: "S5" })}
+                    class="px-2.5 py-1.5 rounded-xl bg-stage-mist-bg border border-stage-mist-border items-center"
                   >
-                    <Text class="text-stage-muted text-xs">{hubEntityKindLabel(p().entityKind)}</Text>
-                    <Text class="text-stage-fg text-xs font-bold">
-                      {(p().name || "?").slice(0, 2).toUpperCase()}
-                    </Text>
+                    <Text class="text-stage-fg text-xs font-semibold">扫码拍 1 张建档</Text>
                   </Button>
-                )}
-              </Each>
-            </View>
+                </View>
+              }
+            >
+              <View class="flex-row gap-1.5 flex-wrap">
+                <Each of={st().persons.slice(0, 6)} key={(p) => p.id}>
+                  {(p) => (
+                    <Button
+                      testID={`deepano-follow-${p().id}`}
+                      disabled={!online()}
+                      onPress={() =>
+                        void props.ctx.sendCommand({
+                          type: "follow_person",
+                          personId: p().id,
+                          personName: p().name,
+                          entityKind: p().entityKind,
+                        })
+                      }
+                      class="px-2 h-9 rounded-full bg-stage-mist-bg border border-stage-mist-border items-center justify-center flex-row gap-1"
+                    >
+                      <Text class="text-stage-muted text-xs">{hubEntityKindLabel(p().entityKind)}</Text>
+                      <Text class="text-stage-fg text-xs font-bold">
+                        {(p().name || "?").slice(0, 2).toUpperCase()}
+                      </Text>
+                    </Button>
+                  )}
+                </Each>
+              </View>
+            </If>
             <View class="flex-row gap-1.5">
               <Button
                 testID="deepano-s3-map"
@@ -223,11 +253,19 @@ export function DeepanoStageDrawer(props: {
                       else={
                         <Button
                           testID={`deepano-switch-map-${m().mapUid}`}
-                          disabled={!online()}
-                          onPress={() => void props.ctx.sendCommand({ type: "switch_map", mapUid: m().mapUid })}
+                          disabled={!online() || st().hasPendingDraft}
+                          onPress={() => {
+                            if (st().hasPendingDraft) {
+                              props.ctx.notify("请先扫码处理待审阅的新增地图后再切换楼层");
+                              return;
+                            }
+                            void props.ctx.sendCommand({ type: "switch_map", mapUid: m().mapUid });
+                          }}
                           class="px-2.5 py-1 rounded-lg bg-stage-mist-bg border border-stage-mist-border"
                         >
-                          <Text class="text-stage-fg text-xs font-medium">切换</Text>
+                          <Text class="text-stage-fg text-xs font-medium">
+                            {st().hasPendingDraft ? "待处理新图" : "切换"}
+                          </Text>
                         </Button>
                       }
                     >
@@ -243,6 +281,17 @@ export function DeepanoStageDrawer(props: {
 
           <View class="w-56 gap-2 items-center justify-center rounded-2xl bg-stage-tile border border-stage-pill-border p-2.5">
             <Text class="text-stage-fg text-xs font-semibold">小嘀家网页管理台</Text>
+            <If when={st().hasPendingDraft && Boolean(st().pendingDraft)}>
+              <View
+                testID="deepano-s5-pending-draft-card"
+                class="w-full px-2 py-1.5 rounded-xl bg-stage-amber-bg border border-stage-amber-border gap-0.5"
+              >
+                <Text class="text-warning text-xs font-semibold">有待处理的新增地图</Text>
+                <Text class="text-stage-fg text-xs">
+                  {`${st().pendingDraft?.draftNodeCount ?? 0} 帧 · ${(st().pendingDraft?.draftAreaM2 ?? 0).toFixed(1)} m² · 请扫码确认合并/替换/丢弃`}
+                </Text>
+              </View>
+            </If>
             <QrCodeCanvas
               value={qrUrl()}
               size={132}

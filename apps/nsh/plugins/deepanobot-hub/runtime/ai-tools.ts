@@ -3,6 +3,7 @@ import type { PluginTaskTool } from "../../../runtime/plugins/contracts.js";
 import {
   getActiveFloorLabel,
   getActiveRobot,
+  isRobotMappingMode,
   parseStrictHubEntityKind,
   type DeepanoHubState,
   type HubEntityKind,
@@ -11,7 +12,7 @@ import type { DeepanoHubWsClient } from "./ws-client.js";
 
 const emptyParams = obj({});
 const setModeParams = obj({
-  mode: oneOf(["IDLE", "NAV", "FOLLOW", "MAP"] as const),
+  mode: oneOf(["IDLE", "NAV", "FOLLOW"] as const),
   strategy: opt(str()),
 });
 const gotoPlaceParams = obj({
@@ -26,6 +27,13 @@ const followPersonParams = obj({
   person_name: opt(str()),
   name: opt(str()),
 });
+const undoOutfitParams = obj({
+  entity_id: opt(str()),
+  person_id: opt(str()),
+  person_name: opt(str()),
+  name: opt(str()),
+  expected_wardrobe_epoch: opt(num()),
+});
 
 function jsonResult(value: unknown) {
   return {
@@ -37,17 +45,21 @@ function jsonResult(value: unknown) {
 export function buildDeepanoHubTaskTools(deps: {
   readonly getState: () => DeepanoHubState;
   readonly ws: DeepanoHubWsClient | null;
+  readonly onUndoOutfitSuccess?: (personId: string) => void;
 }): readonly PluginTaskTool[] {
   const namespace = {
     name: "deepanobot",
     description: "Control and query the LAN Deepano Edge Hub robot (status, mode, navigation, follow).",
   };
 
-  const requireRobotTarget = () => {
+  const requireRobotTarget = (rejectWhileMapping = false) => {
     const st = deps.getState();
     const robot = getActiveRobot(st);
     if (!deps.ws?.isCtrlConnected() || !robot?.connected) {
       throw new Error("DeepanoBot Hub robot is offline");
+    }
+    if (rejectWhileMapping && (st.expansionActive || st.draftSubmapActive || isRobotMappingMode(robot.activeMode))) {
+      throw new Error("BUSY_CRITICAL_TASK: mapping is active; AI cannot preempt mapping");
     }
     return robot;
   };
@@ -68,6 +80,9 @@ export function buildDeepanoHubTaskTools(deps: {
           bleYielded: st.bleYielded,
           floor: getActiveFloorLabel(st),
           expansionActive: st.expansionActive,
+          draftSubmapActive: st.draftSubmapActive,
+          hasPendingDraft: st.hasPendingDraft,
+          pendingDraft: st.pendingDraft,
           robot,
           persons: st.persons,
           entities: st.persons,
@@ -78,16 +93,20 @@ export function buildDeepanoHubTaskTools(deps: {
     {
       name: "deepanobot_set_mode",
       label: "Set DeepanoBot Mode",
-      description: "Switch DeepanoBot operating mode (IDLE, NAV, FOLLOW, MAP).",
+      description: "Switch DeepanoBot operating mode (IDLE, NAV, FOLLOW). Mapping requires manual user action.",
       parameters: setModeParams,
       exposure: "deferred",
       namespace,
       execute: async (_id, raw) => {
         const args = raw as { mode: string; strategy?: string };
-        const robot = requireRobotTarget();
+        const normMode = String(args.mode ?? "").trim().toUpperCase();
+        if (normMode === "MAP" || normMode.includes("EXPLORE")) {
+          throw new Error("FORBIDDEN_AI_MAPPING: starting mapping requires explicit manual action");
+        }
+        const robot = requireRobotTarget(true);
         const res = await deps.ws!.rpc(
           "robot.map_mode",
-          { mode: args.mode, ...(args.strategy ? { strategy: args.strategy } : {}) },
+          { mode: normMode, ...(args.strategy ? { strategy: args.strategy } : {}) },
           { target: robot.id },
         );
         return jsonResult(res);
@@ -102,7 +121,7 @@ export function buildDeepanoHubTaskTools(deps: {
       namespace,
       execute: async (_id, raw) => {
         const args = raw as { place?: string; x?: number; y?: number };
-        const robot = requireRobotTarget();
+        const robot = requireRobotTarget(true);
         if (typeof args.place === "string" && args.place.trim()) {
           const res = await deps.ws!.rpc("robot.nav.goto", { place: args.place.trim() }, { target: robot.id });
           return jsonResult(res);
@@ -129,7 +148,7 @@ export function buildDeepanoHubTaskTools(deps: {
           person_name?: string;
           name?: string;
         };
-        const robot = requireRobotTarget();
+        const robot = requireRobotTarget(true);
         const explicitKind = args.entity_kind !== undefined;
         const parsedKind = parseStrictHubEntityKind(args.entity_kind);
         if (parsedKind === null) {
@@ -172,6 +191,66 @@ export function buildDeepanoHubTaskTools(deps: {
           },
           { target: robot.id },
         );
+        return jsonResult(res);
+      },
+    },
+    {
+      name: "deepanobot_undo_outfit",
+      label: "Undo Newly Learned Outfit",
+      description: "Revert a registered person's newly self-learned outfit back to their previous wardrobe anchor on DeepanoBot.",
+      parameters: undoOutfitParams,
+      exposure: "deferred",
+      namespace,
+      execute: async (_id, raw) => {
+        const args = raw as {
+          entity_id?: string;
+          person_id?: string;
+          person_name?: string;
+          name?: string;
+          expected_wardrobe_epoch?: number;
+        };
+        const robot = requireRobotTarget();
+        const st = deps.getState();
+        const rawId = (args.entity_id ?? args.person_id ?? "").trim();
+        const rawName = (args.person_name ?? args.name ?? "").trim();
+        const personEntries = st.persons.filter((p) => p.entityKind === "person");
+        const hit = rawId
+          ? st.persons.find((p) => p.id === rawId)
+          : rawName
+            ? personEntries.find((p) => p.name.toLowerCase() === rawName.toLowerCase()) ??
+              personEntries.find((p) => p.name.toLowerCase().includes(rawName.toLowerCase()))
+            : undefined;
+        let targetId = rawId || hit?.id || "";
+        if (!targetId && !rawName) {
+          if (st.outfitLearnedNotice?.personId) {
+            targetId = st.outfitLearnedNotice.personId;
+          } else {
+            const undoables = personEntries.filter((p) => p.canUndoOutfit === true);
+            if (undoables.length === 1) {
+              targetId = undoables[0]!.id;
+            }
+          }
+        }
+        if (!targetId) {
+          throw new Error("PERSON_REQUIRED: specify entity_id or person_name for an enrolled person");
+        }
+        const explicitEpoch =
+          typeof args.expected_wardrobe_epoch === "number" &&
+          Number.isSafeInteger(args.expected_wardrobe_epoch) &&
+          args.expected_wardrobe_epoch >= 1
+            ? args.expected_wardrobe_epoch
+            : st.outfitLearnedNotice?.personId === targetId
+              ? st.outfitLearnedNotice.wardrobeEpoch
+              : undefined;
+        const res = await deps.ws!.rpc(
+          "robot.entities.undo_outfit",
+          {
+            entity_id: targetId,
+            ...(explicitEpoch !== undefined ? { expected_wardrobe_epoch: explicitEpoch } : {}),
+          },
+          { target: robot.id },
+        );
+        deps.onUndoOutfitSuccess?.(targetId);
         return jsonResult(res);
       },
     },

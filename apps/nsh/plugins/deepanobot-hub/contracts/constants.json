@@ -88,9 +88,14 @@
   "idempotent_write_ops": [
     "slam.maps.create",
     "slam.expansion.confirm",
+    "slam.draft.dispose",
     "robot.places.create",
     "robot.persons.enroll",
     "robot.entities.enroll",
+    "robot.persons.enroll_photo",
+    "robot.entities.enroll_photo",
+    "robot.persons.undo_outfit",
+    "robot.entities.undo_outfit",
     "hub.robots.create",
     "hub.tasks.create"
   ],
@@ -101,6 +106,7 @@
     "slam.maps.reset_active",
     "slam.relocalize_auto",
     "slam.relocalize_cancel",
+    "slam.draft.dispose",
     "robot.policy.update"
   ],
   "bulk_allowed_ops": [

@@ -112,6 +112,32 @@
         "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 }
       }
     },
+    "robot.entities.undo_outfit": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["entity_id"] },
+        { "required": ["person_id"] }
+      ],
+      "properties": {
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "person_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "expected_wardrobe_epoch": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "robot.persons.undo_outfit": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["person_id"] },
+        { "required": ["entity_id"] }
+      ],
+      "properties": {
+        "person_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "expected_wardrobe_epoch": { "type": "integer", "minimum": 1 }
+      }
+    },
     "robot.policy.update": {
       "type": "object",
       "additionalProperties": false,
@@ -129,6 +155,22 @@
             "mapless_roam": { "type": "boolean" },
             "express_motion": { "type": "boolean" },
             "slam_write": { "type": "boolean" }
+          }
+        },
+        "draft_mapping_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["off", "manual_only", "manual_and_explore"] },
+            "replace_enabled": { "type": "boolean" },
+            "mother_max_nodes": { "type": "integer", "minimum": 5, "maximum": 200 },
+            "mother_max_area_m2": { "type": "number", "minimum": 0, "maximum": 80 },
+            "draft_min_nodes": { "type": "integer", "minimum": 5, "maximum": 120 },
+            "draft_min_area_m2": { "type": "number", "minimum": 1, "maximum": 100 },
+            "draft_max_nodes": { "type": "integer", "minimum": 20, "maximum": 150 },
+            "node_ratio_min": { "type": "number", "minimum": 1.2, "maximum": 10 },
+            "node_delta_min": { "type": "integer", "minimum": 5, "maximum": 100 },
+            "area_ratio_min": { "type": "number", "minimum": 1.2, "maximum": 10 }
           }
         }
       }
@@ -212,6 +254,43 @@
       "properties": {
         "proposal_id": { "type": "string", "minLength": 1 },
         "force_takeover": { "type": "boolean" }
+      }
+    },
+    "slam.draft.dispose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "draft_id", "confirm"],
+      "properties": {
+        "action": { "enum": ["merge", "replace_primary", "discard"] },
+        "draft_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "confirm": { "const": true },
+        "proposal_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tx": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "expected_db_gen": { "type": "integer", "minimum": 0 },
+            "min_estop_epoch": { "type": "integer", "minimum": 0 },
+            "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        "force_takeover": { "type": "boolean" },
+        "confirm_interrupt_task": { "type": "boolean" }
+      }
+    },
+    "evt.slam.pending_draft_ready": {
+      "type": "object",
+      "required": ["draft_id", "draft_phase", "map_uid", "draft_node_count"],
+      "properties": {
+        "draft_id": { "type": "string", "minLength": 1 },
+        "draft_phase": { "type": "integer", "minimum": 3, "maximum": 4 },
+        "map_uid": { "type": "string", "minLength": 1 },
+        "draft_node_count": { "type": "integer", "minimum": 1 },
+        "draft_area_m2": { "type": "number", "minimum": 0 },
+        "mother_area_m2": { "type": "number", "minimum": 0 },
+        "seal_reason": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "draft_best_stitch_valid": { "type": "boolean" },
+        "draft_can_replace_primary": { "type": "boolean" }
       }
     },
     "evt.slam.new_area_proposed": {

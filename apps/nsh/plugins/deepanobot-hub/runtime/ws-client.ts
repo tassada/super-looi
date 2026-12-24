@@ -374,6 +374,8 @@ export class DeepanoHubWsClient {
     const isHeavyDbOp =
       op === "slam.expansion.commit" ||
       op === "slam.expansion.abort" ||
+      op === "slam.expansion.seal" ||
+      op === "slam.draft.dispose" ||
       op === "robot.map_mode" ||
       op === "slam.maps.switch" ||
       op === "slam.maps.rollback" ||

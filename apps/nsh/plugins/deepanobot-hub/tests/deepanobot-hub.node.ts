@@ -21,10 +21,12 @@ import {
   floorplanTapToWorld,
   floorplanWorldToCanvas,
   hitTestHubFloorplanRoom,
+  isRobotMappingMode,
   isVoiceEstopText,
   layoutStageRoomBadges,
   normalizeHubWsUrl,
   parseHubFloorplanScene,
+  parsePendingDraftFromDsn,
   snapshotTapToWorld,
   STAGE_FLOORPLAN_PAD,
   type DeepanoHubState,
@@ -709,7 +711,7 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
       harness.setBle(false);
 
       const tools = harness.getTaskTools();
-      assert.equal(tools.length, 4);
+      assert.equal(tools.length, 5);
       const gotoTool = tools.find((t) => t.name === "deepanobot_goto")!;
       const res = await gotoTool.execute("tc-1", { place: "客厅" });
       assert.deepEqual(res.details, { routed_op: "robot.nav.goto", params: { place: "客厅" } });
@@ -1374,6 +1376,315 @@ describe("IT-FUNC-14 — deepanobot-hub thin plugin", () => {
         data: { robot_id: "x5-1", section: "entities" },
       });
       await waitFor(() => rpcCalls.some((c) => c.op === "robot.entities.list"));
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
+  it("handles SOCIAL_OUTFIT_LEARNED body_event, 1-tap undo_outfit command, deepanobot_undo_outfit tool, and timer expiry", async () => {
+    const token = "wardrobe-undo-tok";
+    const rpcCalls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    let canUndoMom = true;
+    let momEpoch = 2;
+    const buildEntities = () => [
+      {
+        id: "vip_mom",
+        entity_id: "vip_mom",
+        entity_kind: "person",
+        name: "妈妈",
+        anchor_count: 5,
+        signature_format: "v3_bin",
+        face_enrolled: true,
+        can_undo_outfit: canUndoMom,
+        wardrobe_epoch: momEpoch,
+      },
+    ];
+    const hub = await startLoopbackHubServer(
+      token,
+      "ep-wu",
+      (conn, msg) => {
+        if (msg.type !== "rpc.req") return;
+        const op = String(msg.op ?? "");
+        const params = (msg.params as Record<string, unknown>) ?? {};
+        rpcCalls.push({ op, params });
+        if (op === "robot.entities.list") {
+          const list = buildEntities();
+          conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true, entities: list, persons: list } });
+          return;
+        }
+        if (op === "robot.entities.undo_outfit") {
+          canUndoMom = false;
+          momEpoch += 1;
+          const list = buildEntities();
+          conn.send({
+            v: "1.0",
+            type: "rpc.res",
+            id: msg.id,
+            ok: true,
+            data: { ok: true, wardrobe_epoch: momEpoch, can_undo_outfit: false, entities: list, persons: list },
+          });
+          return;
+        }
+        conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+      },
+      ["entity_follow_v1"],
+    );
+
+    const harness = createHarness(makeRealNodeNetwork());
+    const plugin = new DeepanoHubPlugin(harness.ctx, { reconnectBaseMs: 40, outfitNoticeDurationMs: 220 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h-wu",
+        label: "WardrobeHub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      await waitFor(() => harness.getState().persons.length === 1);
+      assert.equal(harness.getState().persons[0]?.faceEnrolled, true);
+      assert.equal(harness.getState().persons[0]?.canUndoOutfit, true);
+      assert.equal(harness.getState().persons[0]?.wardrobeEpoch, 2);
+
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.body_event",
+        epoch: "ep-wu",
+        seq: 15,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          event: {
+            type: "event",
+            event: "SOCIAL_OUTFIT_LEARNED",
+            ts_ms: Date.now(),
+            data: { person_id: "vip_mom", wardrobe_epoch: 2 },
+          },
+        },
+      });
+      await waitFor(() => harness.getState().outfitLearnedNotice?.personId === "vip_mom");
+      assert.equal(harness.getState().outfitLearnedNotice?.personName, "妈妈");
+      assert.equal(harness.getState().outfitLearnedNotice?.wardrobeEpoch, 2);
+
+      rpcCalls.length = 0;
+      await plugin.handleCommand({
+        type: "undo_outfit",
+        personId: "vip_mom",
+        expectedWardrobeEpoch: 2,
+      });
+      assert.equal(harness.getState().outfitLearnedNotice, null);
+      const undoRpc = rpcCalls.find((c) => c.op === "robot.entities.undo_outfit");
+      assert.ok(undoRpc);
+      assert.equal(undoRpc.params.entity_id, "vip_mom");
+      assert.equal(undoRpc.params.expected_wardrobe_epoch, 2);
+      await waitFor(() => harness.getState().persons[0]?.canUndoOutfit === false);
+
+      canUndoMom = true;
+      momEpoch = 4;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.body_event",
+        epoch: "ep-wu",
+        seq: 16,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          event: {
+            type: "event",
+            event: "SOCIAL_OUTFIT_LEARNED",
+            ts_ms: Date.now(),
+            data: { person_id: "vip_mom", person_name: "妈妈", wardrobe_epoch: 4 },
+          },
+        },
+      });
+      await waitFor(() => harness.getState().outfitLearnedNotice?.wardrobeEpoch === 4);
+
+      const undoTool = harness.getTaskTools().find((t) => t.name === "deepanobot_undo_outfit")!;
+      assert.ok(undoTool);
+      rpcCalls.length = 0;
+      await undoTool.execute("tc-undo-1", { person_name: "妈妈" });
+      assert.equal(harness.getState().outfitLearnedNotice, null);
+      const toolRpc = rpcCalls.find((c) => c.op === "robot.entities.undo_outfit");
+      assert.ok(toolRpc);
+      assert.equal(toolRpc.params.entity_id, "vip_mom");
+      assert.equal(toolRpc.params.expected_wardrobe_epoch, 4);
+
+      canUndoMom = true;
+      momEpoch = 5;
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.body_event",
+        epoch: "ep-wu",
+        seq: 17,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          event: {
+            type: "event",
+            event: "SOCIAL_OUTFIT_LEARNED",
+            ts_ms: Date.now(),
+            data: { person_id: "vip_mom", person_name: "妈妈", wardrobe_epoch: 5 },
+          },
+        },
+      });
+      await waitFor(() => harness.getState().outfitLearnedNotice?.wardrobeEpoch === 5);
+      await waitFor(() => harness.getState().outfitLearnedNotice === null, 1_000);
+    } finally {
+      await plugin.stop();
+      await hub.close();
+    }
+  });
+
+  it("ARCH-V3-38: handles slam.pending_draft_ready once-per-draftId voice reminder, removes MAP from AI tools, rejects AI preemption while mapping, and supports 2-step abort confirm", async () => {
+    const token = "v38-draft-tok";
+    const rpcCalls: Array<{ op: string; params: Record<string, unknown> }> = [];
+    const hub = await startLoopbackHubServer(token, "ep-v38", (conn, msg) => {
+      if (msg.type !== "rpc.req") return;
+      const op = String(msg.op ?? "");
+      const params = (msg.params as Record<string, unknown>) ?? {};
+      rpcCalls.push({ op, params });
+      conn.send({ v: "1.0", type: "rpc.res", id: msg.id, ok: true, data: { ok: true } });
+    });
+
+    const spoken: string[] = [];
+    const harness = createHarness(makeRealNodeNetwork());
+    // Attach minimal speak spy on harness.ctx.ai if present
+    const aiAny = harness.ctx.ai as unknown as Record<string, unknown> | undefined;
+    if (aiAny) {
+      aiAny.isQuietHoursNow = () => false;
+      aiAny.speak = async (opts: { spokenText: string }) => {
+        spoken.push(opts.spokenText);
+        return { completed: true };
+      };
+    }
+
+    const plugin = new DeepanoHubPlugin(harness.ctx, { reconnectBaseMs: 40 });
+    try {
+      await plugin.start();
+      await plugin.handleCommand({
+        type: "save_host",
+        id: "h-v38",
+        label: "V38Hub",
+        primaryWsUrl: `ws://127.0.0.1:${hub.port}/ws/hub/v1`,
+        token,
+      });
+      await waitFor(() => harness.getState().connectionState === "connected");
+      const ctrlConn = [...hub.conns].find((c) => c.lane === "ctrl")!;
+
+      // 1. AI set_mode rejects "MAP" and rejects preempting active draft mapping
+      const setModeTool = harness.getTaskTools().find((t) => t.name === "deepanobot_set_mode")!;
+      await assert.rejects(() => setModeTool.execute("tc-map-1", { mode: "MAP" }), /FORBIDDEN_AI_MAPPING/);
+
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "robot.state",
+        epoch: "ep-v38",
+        seq: 10,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          state: {
+            active_mode: "LIFELONG_MANUAL_MAP",
+            guard_state: "NORMAL",
+            dsn_slam: {
+              expansion_active: true,
+              active_tx_id: "tx-draft-1",
+              draft_phase: 1,
+              draft_submap_active: true,
+              draft_node_count: 18,
+            },
+          },
+        },
+      });
+      await waitFor(() => harness.getState().draftSubmapActive === true);
+      await assert.rejects(() => setModeTool.execute("tc-nav-1", { mode: "NAV" }), /BUSY_CRITICAL_TASK/);
+
+      // 2. 2-step inline abort confirm state transitions
+      await plugin.handleCommand({ type: "request_abort_confirm" });
+      assert.equal(harness.getState().confirmAbortPending, true);
+      await plugin.handleCommand({ type: "cancel_abort_confirm" });
+      assert.equal(harness.getState().confirmAbortPending, false);
+
+      // 3. slam.pending_draft_ready (canonical wire shape from event_projector.py + http-server.ts) updates state, exposes read-only deepanobot_status, and speaks at most once per draft_id
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "slam.pending_draft_ready",
+        epoch: "ep-v38",
+        seq: 11,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          draft_id: "draft-reboot-42",
+          pending_draft_id: "draft-reboot-42",
+          draft_phase: 4,
+          map_uid: "map-main-1",
+          seal_reason: 5,
+          pending_draft_seal_reason: 5,
+          draft_node_count: 42,
+          draft_area_m2: 18.5,
+          mother_area_m2: 5.0,
+          draft_best_stitch_valid: false,
+          draft_can_replace_primary: true,
+        },
+      });
+      await waitFor(() => harness.getState().hasPendingDraft && harness.getState().pendingDraft?.draftId === "draft-reboot-42");
+      assert.equal(harness.getState().pendingDraft?.kind, "UNLINKED");
+      assert.equal(harness.getState().pendingDraft?.sealReason, 5);
+      assert.equal(harness.getState().pendingDraft?.draftNodeCount, 42);
+      assert.equal(harness.getState().pendingDraft?.canReplacePrimary, true);
+
+      // Duplicate event for same draft_id must NOT re-trigger voice announcement
+      ctrlConn.send({
+        v: "1.0",
+        type: "evt",
+        topic: "slam.pending_draft_ready",
+        epoch: "ep-v38",
+        seq: 12,
+        ts_ms: Date.now(),
+        data: {
+          robot_id: "x5-1",
+          draft_id: "draft-reboot-42",
+          pending_draft_id: "draft-reboot-42",
+          draft_phase: 4,
+          map_uid: "map-main-1",
+          seal_reason: 5,
+          draft_node_count: 42,
+          draft_area_m2: 18.5,
+        },
+      });
+      if (aiAny) {
+        assert.equal(spoken.length, 1, "must announce pending draft at most once per pending_draft_id");
+      }
+
+      const statusTool = harness.getTaskTools().find((t) => t.name === "deepanobot_status")!;
+      const stOut = (await statusTool.execute("tc-st-1", {})).details as Record<string, unknown>;
+      assert.equal(stOut.hasPendingDraft, true);
+      assert.equal((stOut.pendingDraft as Record<string, unknown>)?.draftId, "draft-reboot-42");
+
+      const fallbackParsed = parsePendingDraftFromDsn({
+        has_pending_draft: true,
+        draft_phase: 0,
+        pending_draft_id: "d-fallback-1",
+        pending_draft_kind: "anchored",
+      });
+      assert.equal(fallbackParsed.hasPendingDraft, true);
+      assert.equal(fallbackParsed.pendingDraft?.kind, "ANCHORED");
+      const falseStaleParsed = parsePendingDraftFromDsn({
+        has_pending_draft: false,
+        draft_phase: 0,
+        pending_draft_id: "stale-id-must-ignore",
+      });
+      assert.equal(falseStaleParsed.hasPendingDraft, false);
+      assert.equal(isRobotMappingMode("MAPLESS_AVOID"), false);
+      assert.equal(isRobotMappingMode("MANUAL_MAP"), true);
     } finally {
       await plugin.stop();
       await hub.close();

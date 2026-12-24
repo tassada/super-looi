@@ -72,6 +72,16 @@ export interface HubPersonSummary {
   readonly anchorCount: number;
   readonly entityKind: HubEntityKind;
   readonly signatureFormat?: string;
+  readonly faceEnrolled?: boolean;
+  readonly canUndoOutfit?: boolean;
+  readonly wardrobeEpoch?: number;
+}
+
+export interface HubOutfitLearnedNotice {
+  readonly personId: string;
+  readonly personName: string;
+  readonly wardrobeEpoch: number;
+  readonly expiresAtMs: number;
 }
 
 export interface HubMapSummary {
@@ -85,6 +95,103 @@ export interface HubNewAreaProposal {
   readonly proposalId: string;
   readonly unknownFreeAreaM2: number;
   readonly continuousSec: number;
+}
+
+export interface HubPendingDraftSummary {
+  readonly draftId: string;
+  readonly kind: "ANCHORED" | "UNLINKED";
+  readonly sealReason: number;
+  readonly draftNodeCount: number;
+  readonly draftAreaM2: number;
+  readonly motherAreaM2: number;
+  readonly bestStitchValid: boolean;
+  readonly canReplacePrimary: boolean;
+}
+
+export function parsePendingDraftFromDsn(
+  raw: Record<string, unknown> | null | undefined,
+): {
+  readonly hasDraftFields: boolean;
+  readonly draftSubmapActive: boolean;
+  readonly draftContinuityBroken: boolean;
+  readonly hasPendingDraft: boolean;
+  readonly pendingDraft: HubPendingDraftSummary | null;
+} {
+  if (!raw || typeof raw !== "object") {
+    return {
+      hasDraftFields: false,
+      draftSubmapActive: false,
+      draftContinuityBroken: false,
+      hasPendingDraft: false,
+      pendingDraft: null,
+    };
+  }
+  const hasDraftFields =
+    typeof raw.draft_phase === "number" ||
+    typeof raw.has_pending_draft === "boolean" ||
+    typeof raw.draft_submap_active === "boolean" ||
+    typeof raw.pending_draft_id === "string";
+  if (!hasDraftFields) {
+    return {
+      hasDraftFields: false,
+      draftSubmapActive: false,
+      draftContinuityBroken: false,
+      hasPendingDraft: false,
+      pendingDraft: null,
+    };
+  }
+  let phase = typeof raw.draft_phase === "number" && Number.isFinite(raw.draft_phase)
+    ? Math.max(0, Math.min(4, Math.trunc(raw.draft_phase)))
+    : -1;
+  const hasExplicitPending =
+    raw.has_pending_draft === true ||
+    (raw.has_pending_draft !== false &&
+      typeof raw.pending_draft_id === "string" &&
+      raw.pending_draft_id.trim() !== "");
+  if (phase < 0 || (phase === 0 && hasExplicitPending)) {
+    if (hasExplicitPending) {
+      phase = String(raw.pending_draft_kind ?? "").toUpperCase() === "ANCHORED" ? 3 : 4;
+    } else if (raw.draft_submap_active === true) {
+      phase = raw.draft_continuity_broken === true ? 2 : 1;
+    } else {
+      phase = 0;
+    }
+  }
+  const draftSubmapActive = phase === 1 || phase === 2;
+  const draftContinuityBroken = phase === 2;
+  const hasPendingDraft = phase === 3 || phase === 4;
+  if (!hasPendingDraft) {
+    return {
+      hasDraftFields: true,
+      draftSubmapActive,
+      draftContinuityBroken,
+      hasPendingDraft: false,
+      pendingDraft: null,
+    };
+  }
+  const draftId = String(raw.pending_draft_id ?? raw.draft_id ?? "").trim();
+  const kind: "ANCHORED" | "UNLINKED" = phase === 3 ? "ANCHORED" : "UNLINKED";
+  return {
+    hasDraftFields: true,
+    draftSubmapActive: false,
+    draftContinuityBroken: false,
+    hasPendingDraft: true,
+    pendingDraft: {
+      draftId,
+      kind,
+      sealReason:
+        typeof raw.pending_draft_seal_reason === "number"
+          ? Math.trunc(raw.pending_draft_seal_reason)
+          : typeof raw.seal_reason === "number"
+            ? Math.trunc(raw.seal_reason)
+            : 0,
+      draftNodeCount: typeof raw.draft_node_count === "number" ? Math.max(0, Math.trunc(raw.draft_node_count)) : 0,
+      draftAreaM2: typeof raw.draft_area_m2 === "number" && Number.isFinite(raw.draft_area_m2) ? Math.max(0, raw.draft_area_m2) : 0,
+      motherAreaM2: typeof raw.mother_area_m2 === "number" && Number.isFinite(raw.mother_area_m2) ? Math.max(0, raw.mother_area_m2) : 0,
+      bestStitchValid: raw.draft_best_stitch_valid === true || raw.best_stitch_valid === true,
+      canReplacePrimary: raw.draft_can_replace_primary === true || raw.can_replace_primary === true,
+    },
+  };
 }
 
 export type HubFloorplanPoint = readonly [number, number];
@@ -164,6 +271,11 @@ export interface DeepanoHubState {
   readonly maxMaps: number;
   readonly expansionActive: boolean;
   readonly activeTxId: string;
+  readonly draftSubmapActive: boolean;
+  readonly draftContinuityBroken: boolean;
+  readonly hasPendingDraft: boolean;
+  readonly pendingDraft: HubPendingDraftSummary | null;
+  readonly confirmAbortPending: boolean;
   readonly pendingProposal: HubNewAreaProposal | null;
   readonly pendingInterruptConfirm: {
     readonly label: string;
@@ -174,6 +286,7 @@ export interface DeepanoHubState {
   readonly lastEstopMs: number | null;
   readonly preemptionNotice: string | null;
   readonly preemptResetSeq: number;
+  readonly outfitLearnedNotice: HubOutfitLearnedNotice | null;
 }
 
 export type DeepanoHubCommand =
@@ -218,15 +331,19 @@ export type DeepanoHubCommand =
   | { readonly type: "refresh_snapshot"; readonly force?: boolean }
   | { readonly type: "refresh_maps" }
   | { readonly type: "switch_map"; readonly mapUid: string; readonly confirmInterrupt?: boolean }
-  | { readonly type: "expansion_action"; readonly action: "confirm" | "dismiss" | "commit" | "abort"; readonly proposalId?: string }
+  | { readonly type: "expansion_action"; readonly action: "confirm" | "dismiss" | "commit" | "abort" | "seal"; readonly proposalId?: string }
+  | { readonly type: "request_abort_confirm" }
+  | { readonly type: "cancel_abort_confirm" }
   | { readonly type: "nav_goto"; readonly x: number; readonly y: number; readonly confirmInterrupt?: boolean }
   | { readonly type: "nav_cancel" }
+  | { readonly type: "undo_outfit"; readonly personId: string; readonly expectedWardrobeEpoch?: number }
+  | { readonly type: "dismiss_outfit_notice" }
   | { readonly type: "confirm_pending_interrupt" }
   | { readonly type: "dismiss_pending_interrupt" };
 
 export function isRobotMappingMode(activeMode: string | undefined | null): boolean {
   const up = String(activeMode ?? "").trim().toUpperCase();
-  if (!up) return false;
+  if (!up || up.includes("MAPLESS")) return false;
   return up.includes("MAP") || up.includes("EXPLORE");
 }
 
