@@ -167,6 +167,8 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
   private outfitNoticeTimer?: ReturnType<typeof setTimeout>;
   private readonly outfitNoticeDurationMs: number;
   private announcedPendingDraftId = "";
+  private expansionActionInFlight = false;
+  private lastObservedDbGen: number | null = null;
 
   constructor(
     private readonly ctx: PluginContext<DeepanoHubState>,
@@ -641,53 +643,61 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       }
       case "expansion_action": {
         if (!this.ws || !target) throw new Error("未连接机器人");
-        this.ctx.setState((prev) => (prev.confirmAbortPending ? { ...prev, confirmAbortPending: false } : prev));
-        const inMapMode = isRobotMappingMode(robot?.activeMode);
-        const txId = st.activeTxId.trim();
-        if (cmd.action === "seal" || (cmd.action === "commit" && st.draftSubmapActive)) {
-          if (inMapMode) {
-            const r = await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
+        if (this.expansionActionInFlight) {
+          return { ok: true, skipped: "expansion_action_in_flight" };
+        }
+        this.expansionActionInFlight = true;
+        try {
+          this.ctx.setState((prev) => (prev.confirmAbortPending ? { ...prev, confirmAbortPending: false } : prev));
+          const inMapMode = isRobotMappingMode(robot?.activeMode);
+          const txId = st.activeTxId.trim();
+          if (cmd.action === "seal" || (cmd.action === "commit" && st.draftSubmapActive)) {
+            if (inMapMode) {
+              const r = await this.ws.rpc("robot.map_mode", { mode: "IDLE" }, { target });
+              this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
+              return r;
+            }
+            const r = await this.ws.rpc("slam.expansion.seal", { draft_strategy: 0 }, { target });
             this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
             return r;
           }
-          const r = await this.ws.rpc("slam.expansion.seal", { draft_strategy: 0 }, { target });
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
-          return r;
-        }
-        if (cmd.action === "commit") {
-          if (!inMapMode) {
-            await this.ws.rpc("slam.expansion.commit", {}, { target });
+          if (cmd.action === "commit") {
+            if (!inMapMode) {
+              await this.ws.rpc("slam.expansion.commit", {}, { target });
+            }
+            const r = await this.ws.rpc(
+              "robot.map_mode",
+              { mode: "NAV", ...(txId ? { expected_tx_id: txId } : {}) },
+              { target },
+            );
+            this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "" }));
+            return r;
           }
-          const r = await this.ws.rpc(
-            "robot.map_mode",
-            { mode: "NAV", ...(txId ? { expected_tx_id: txId } : {}) },
-            { target },
-          );
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "" }));
-          return r;
-        }
-        if (cmd.action === "abort") {
-          if (!inMapMode) {
-            await this.ws.rpc("slam.expansion.abort", {}, { target });
+          if (cmd.action === "abort") {
+            if (!inMapMode) {
+              await this.ws.rpc("slam.expansion.abort", {}, { target });
+            }
+            const r = await this.ws.rpc(
+              "robot.map_mode",
+              { mode: "IDLE", abort_tx: true, ...(txId ? { expected_tx_id: txId } : {}) },
+              { target },
+            );
+            this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
+            return r;
           }
-          const r = await this.ws.rpc(
-            "robot.map_mode",
-            { mode: "IDLE", abort_tx: true, ...(txId ? { expected_tx_id: txId } : {}) },
-            { target },
-          );
-          this.ctx.setState((prev) => ({ ...prev, expansionActive: false, activeTxId: "", draftSubmapActive: false, draftContinuityBroken: false }));
+          const op = `slam.expansion.${cmd.action}`;
+          const params = cmd.proposalId ? { proposal_id: cmd.proposalId } : {};
+          const r = await this.ws.rpc(op, params, { target });
+          if (cmd.action === "confirm") {
+            this.ctx.setState((prev) => ({ ...prev, pendingProposal: null, expansionActive: true }));
+            await this.ws.rpc("robot.map_mode", { mode: "MAP", strategy: "exhaustive" }, { target });
+          } else if (cmd.action === "dismiss") {
+            this.ctx.setState((prev) => ({ ...prev, pendingProposal: null }));
+          }
           return r;
+        } finally {
+          this.expansionActionInFlight = false;
         }
-        const op = `slam.expansion.${cmd.action}`;
-        const params = cmd.proposalId ? { proposal_id: cmd.proposalId } : {};
-        const r = await this.ws.rpc(op, params, { target });
-        if (cmd.action === "confirm") {
-          this.ctx.setState((prev) => ({ ...prev, pendingProposal: null, expansionActive: true }));
-          await this.ws.rpc("robot.map_mode", { mode: "MAP", strategy: "exhaustive" }, { target });
-        } else if (cmd.action === "dismiss") {
-          this.ctx.setState((prev) => ({ ...prev, pendingProposal: null }));
-        }
-        return r;
       }
       case "nav_goto": {
         if (!this.ws || !target) throw new Error("未连接机器人");
@@ -1027,9 +1037,27 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
             ? inner.active_map_uid
             : "";
       let mapSwitched = false;
+      let shouldRefreshSnapshot = false;
+      const nextDbGen =
+        typeof inner.db_generation === "number" && Number.isFinite(inner.db_generation)
+          ? inner.db_generation
+          : null;
+      if (
+        nextDbGen !== null &&
+        this.lastObservedDbGen !== null &&
+        nextDbGen !== this.lastObservedDbGen
+      ) {
+        shouldRefreshSnapshot = true;
+      }
+      if (nextDbGen !== null) {
+        this.lastObservedDbGen = nextDbGen;
+      }
       this.ctx.setState((prev) => {
         if (nextUid && prev.mapSnapshot?.mapUid && prev.mapSnapshot.mapUid !== nextUid) {
           mapSwitched = true;
+        }
+        if (prev.hasPendingDraft && parsedDraft.hasDraftFields && !parsedDraft.hasPendingDraft) {
+          shouldRefreshSnapshot = true;
         }
         return {
           ...prev,
@@ -1049,7 +1077,7 @@ export class DeepanoHubPlugin implements PluginRuntime<DeepanoHubCommand, unknow
       });
       if (parsedDraft.hasPendingDraft) this.maybeAnnouncePendingDraft(parsedDraft.pendingDraft);
       if (parsedDraft.hasDraftFields) this.syncContextSlice();
-      if (mapSwitched && this.ctx.getState().stageMode === "S4") {
+      if ((mapSwitched || shouldRefreshSnapshot) && this.ctx.getState().stageMode === "S4") {
         void this.refreshSnapshot(true);
       }
       return;

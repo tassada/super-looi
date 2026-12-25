@@ -17,7 +17,7 @@ export const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
 export const DEFAULT_TELEOP_KEEPALIVE_MS = 83; // ~12 Hz
 export const DEFAULT_APP_PING_MS = 8_000;
 export const DEFAULT_BULK_IDLE_MS = 8_000;
-export const DEFAULT_COMMIT_RPC_TIMEOUT_MS = 55_000;
+export const DEFAULT_COMMIT_RPC_TIMEOUT_MS = 105_000;
 const MAX_DISPATCH_QUEUE = 128;
 
 interface PendingRpc {
